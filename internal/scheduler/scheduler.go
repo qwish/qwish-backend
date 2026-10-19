@@ -238,16 +238,17 @@ func (s *Scheduler) sendStreakRecoveryAlerts(ctx context.Context) {
 		`SELECT u.id, st.current_streak
 		   FROM streaks st
 		   JOIN users u ON u.id = st.user_id
+		   LEFT JOIN institutions i ON i.id = u.institution_id
 		   LEFT JOIN notification_preferences np ON np.user_id = u.id
 		  WHERE st.grace_window_active
-		    AND st.last_completed_date = (CURRENT_DATE - INTERVAL '2 days')::date
+		    AND st.last_completed_date = local_today(i.timezone) - 2
 		    AND st.current_streak > 0
 		    AND u.status='active' AND u.role IN ('student','teacher')
 		    AND COALESCE(np.push_streak_nudge, true)
 		    AND NOT EXISTS (
 		      SELECT 1 FROM user_notifications n
 		       WHERE n.user_id = u.id AND n.reference = 'streak_recovery'
-		         AND n.created_at >= CURRENT_DATE
+		         AND n.created_at >= now() - interval '20 hours'
 		    )`)
 	if err != nil {
 		log.Printf("[cron] streak-recovery query failed: %v", err)
@@ -355,11 +356,12 @@ func (s *Scheduler) SendStreakNudges(ctx context.Context) error {
 	rows, err := s.db.Query(ctx,
 		`SELECT u.id, u.current_streak
 		 FROM users u
+		 LEFT JOIN institutions i ON i.id = u.institution_id
 		 LEFT JOIN notification_preferences np ON np.user_id = u.id
 			   WHERE u.status='active' AND u.role IN ('student','teacher')
 			     AND (u.role='teacher' OR (SELECT COUNT(DISTINCT qa.quiz_id) FROM quiz_attempts qa WHERE qa.user_id=u.id AND qa.status='completed') >= 5)
 		   AND u.current_streak > 0
-		   AND u.last_completed_date >= CURRENT_DATE - 2 AND u.last_completed_date < CURRENT_DATE
+		   AND u.last_completed_date >= local_today(i.timezone) - 2 AND u.last_completed_date < local_today(i.timezone)
 		   AND COALESCE(np.push_streak_nudge, true)`)
 	if err != nil {
 		return err

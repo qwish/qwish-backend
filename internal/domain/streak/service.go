@@ -37,11 +37,15 @@ func (s *Service) GetInfo(ctx context.Context, userID string) (*StreakInfo, erro
 	// Derived from last_completed_date rather than trusting the stored column:
 	// the nightly reset is an in-process cron, so a restart across the wrong
 	// night used to leave a dead streak on display indefinitely.
+	// "Today" is the learner's local day, the same one RecordCompletionTx uses.
 	err := s.db.QueryRow(ctx,
-		`SELECT COALESCE((SELECT CASE WHEN last_completed_date >= CURRENT_DATE - 2 THEN current_streak ELSE 0 END
-		                          FROM streaks WHERE user_id=$1), 0),
-		        COALESCE((SELECT longest_streak FROM streaks WHERE user_id=$1), 0),
-		        COALESCE((SELECT last_completed_date = CURRENT_DATE - 2 FROM streaks WHERE user_id=$1), false)`, userID,
+		`SELECT COALESCE(CASE WHEN s.last_completed_date >= local_today(i.timezone) - 2 THEN s.current_streak ELSE 0 END, 0),
+		        COALESCE(s.longest_streak, 0),
+		        COALESCE(s.last_completed_date = local_today(i.timezone) - 2, false)
+		   FROM (SELECT $1::uuid AS id) x
+		   LEFT JOIN users u ON u.id = x.id
+		   LEFT JOIN institutions i ON i.id = u.institution_id
+		   LEFT JOIN streaks s ON s.user_id = x.id`, userID,
 	).Scan(&info.CurrentStreak, &info.LongestStreak, &info.GraceWindowActive)
 	if err != nil {
 		return nil, err
@@ -244,17 +248,19 @@ func (s *Service) RecordCompletionTx(ctx context.Context, tx pgx.Tx, userID stri
 func (s *Service) DailyReset(ctx context.Context) error {
 	// Activate grace window for users who didn't complete yesterday (and didn't already have grace active)
 	_, err := s.db.Exec(ctx,
-		`UPDATE streaks SET grace_window_active=true
-		 WHERE last_completed_date = (CURRENT_DATE - INTERVAL '2 days')::date
-		 AND grace_window_active=false
-		 AND current_streak > 0`)
+		`UPDATE streaks s SET grace_window_active=true
+		   FROM users u LEFT JOIN institutions i ON i.id = u.institution_id
+		  WHERE u.id = s.user_id
+		    AND s.last_completed_date = local_today(i.timezone) - 2
+		    AND s.grace_window_active=false
+		    AND s.current_streak > 0`)
 	if err != nil {
 		return err
 	}
 
 	// Reset streaks whose grace window has passed. Keyed on the date alone: the
 	// old version required grace_window_active, which only the query above sets
-	// and only on the single day last_completed_date = CURRENT_DATE - 2. Miss
+	// and only on the single day last_completed_date = local today - 2. Miss
 	// that one run (this cron lives in-process, so any restart or deploy can)
 	// and the flag stayed false forever, leaving a dead streak on display
 	// indefinitely. Date-keyed, every run heals whatever earlier runs missed.
@@ -265,13 +271,16 @@ func (s *Service) DailyReset(ctx context.Context) error {
 	// zeroed streaks but left every dead streak showing on users indefinitely.
 	_, err = s.db.Exec(ctx,
 		`WITH s AS (
-		   UPDATE streaks SET current_streak=0, grace_window_active=false,
+		   UPDATE streaks st SET current_streak=0, grace_window_active=false,
 		          milestone_7_claimed=false, milestone_15_claimed=false, milestone_30_claimed=false
-		    WHERE last_completed_date < (CURRENT_DATE - INTERVAL '2 days')::date
-		      AND (current_streak > 0 OR grace_window_active)
+		     FROM users u LEFT JOIN institutions i ON i.id = u.institution_id
+		    WHERE u.id = st.user_id
+		      AND st.last_completed_date < local_today(i.timezone) - 2
+		      AND (st.current_streak > 0 OR st.grace_window_active)
 		 )
-		 UPDATE users SET current_streak=0, updated_at=now()
-		  WHERE (last_completed_date IS NULL OR last_completed_date < (CURRENT_DATE - INTERVAL '2 days')::date)
-		    AND current_streak > 0`)
+		 UPDATE users u SET current_streak=0, updated_at=now()
+		  WHERE (u.last_completed_date IS NULL
+		         OR u.last_completed_date < local_today((SELECT timezone FROM institutions WHERE id = u.institution_id)) - 2)
+		    AND u.current_streak > 0`)
 	return err
 }

@@ -23,6 +23,66 @@ func newInstitution(t *testing.T, pool *pgxpool.Pool, tz string) string {
 	return id
 }
 
+// zonedStreak gives a fresh learner in tz a 5-day streak whose last completion
+// was `daysAgo` local days before their local today.
+func zonedStreak(t *testing.T, tz string, daysAgo int) (*pgxpool.Pool, string) {
+	t.Helper()
+	pool, id := newStreakUser(t)
+	ctx := context.Background()
+	inst := newInstitution(t, pool, tz)
+	t.Cleanup(func() { pool.Exec(ctx, `UPDATE users SET institution_id=NULL WHERE id=$1`, id) })
+	if _, err := pool.Exec(ctx, `UPDATE users SET institution_id=$2 WHERE id=$1`, id, inst); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO streaks (user_id, current_streak, longest_streak, last_completed_date)
+		VALUES ($1, 5, 5, local_today($2) - $3::int)`, id, tz, daysAgo); err != nil {
+		t.Fatal(err)
+	}
+	return pool, id
+}
+
+// Kiritimati (UTC+14) is a calendar day ahead of UTC from 10:00 UTC and Pago
+// Pago (UTC−11) a day behind until 11:00 UTC, so at any hour at least one of
+// these disagrees with CURRENT_DATE.
+func TestDailyResetUsesLocalDay(t *testing.T) {
+	ctx := context.Background()
+	aheadPool, ahead := zonedStreak(t, "Pacific/Kiritimati", 3) // dead
+	_, behind := zonedStreak(t, "Pacific/Pago_Pago", 2)         // grace day
+	if err := NewService(aheadPool).DailyReset(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var a, b int
+	aheadPool.QueryRow(ctx, `SELECT current_streak FROM streaks WHERE user_id=$1`, ahead).Scan(&a)
+	aheadPool.QueryRow(ctx, `SELECT current_streak FROM streaks WHERE user_id=$1`, behind).Scan(&b)
+	if a != 0 {
+		t.Errorf("Kiritimati streak dead locally but kept at %d", a)
+	}
+	if b != 5 {
+		t.Errorf("Pago Pago streak in its grace day but reset to %d", b)
+	}
+}
+
+func TestGetInfoUsesLocalDay(t *testing.T) {
+	ctx := context.Background()
+	pool, ahead := zonedStreak(t, "Pacific/Kiritimati", 3)
+	_, behind := zonedStreak(t, "Pacific/Pago_Pago", 2)
+	svc := NewService(pool)
+	a, err := svc.GetInfo(ctx, ahead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := svc.GetInfo(ctx, behind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.CurrentStreak != 0 {
+		t.Errorf("Kiritimati: got streak %d, want 0", a.CurrentStreak)
+	}
+	if b.CurrentStreak != 5 || !b.GraceWindowActive {
+		t.Errorf("Pago Pago: got streak %d grace %v, want 5 true", b.CurrentStreak, b.GraceWindowActive)
+	}
+}
+
 func TestLocalTodayFallsBackToIST(t *testing.T) {
 	pool, _ := newStreakUser(t)
 	var nullOK, emptyOK, nyOK bool

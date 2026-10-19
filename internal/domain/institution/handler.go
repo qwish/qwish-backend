@@ -1619,6 +1619,12 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		middleware.BadRequest(w, "invalid request")
 		return
 	}
+	if req.Timezone != "" {
+		if _, err := time.LoadLocation(req.Timezone); err != nil {
+			middleware.BadRequest(w, "invalid timezone")
+			return
+		}
+	}
 	var before [3]string
 	h.db.QueryRow(r.Context(), `SELECT name, COALESCE(timezone,''), COALESCE(type,'') FROM institutions WHERE id=$1`, instID).
 		Scan(&before[0], &before[1], &before[2])

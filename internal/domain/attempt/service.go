@@ -108,6 +108,8 @@ type CompleteResp struct {
 	// is 0 when every question had been seen before.
 	QwishScore      float64 `json:"qwish_score"`
 	QwishScoreDelta float64 `json:"qwish_score_delta"`
+	// BoostApplied is true when the daily 2x window doubled PointsDelta.
+	BoostApplied bool `json:"boost_applied"`
 }
 
 type QuestionBreakdownItem struct {
@@ -839,6 +841,15 @@ func (s *Service) Complete(ctx context.Context, userID, attemptID string) (*Comp
 		finalPoints = 0
 	}
 
+	// The daily 2x window is read before this completion updates the streak,
+	// so the quiz that opens the window is not itself doubled.
+	var boostActive bool
+	if err = tx.QueryRow(ctx, `SELECT COALESCE((SELECT boost_until > now() FROM streaks WHERE user_id=$1), false)`, userID).Scan(&boostActive); err != nil {
+		return nil, err
+	}
+	finalPoints = applyBoost(finalPoints, boostActive, cfg.DailyBoostMultiplier)
+	boostApplied := boostActive && finalPoints > 0
+
 	// Performance badge
 	badge := "needs_work"
 	if scorePct >= 75 {
@@ -956,6 +967,7 @@ func (s *Service) Complete(ctx context.Context, userID, attemptID string) (*Comp
 		BadgesAwarded:      awarded,
 		QuestionBreakdown:  breakdown,
 		IsRepeatAttempt:    isRepeatAttempt,
+		BoostApplied:       boostApplied,
 		QwishScore:         scoreAfter,
 		QwishScoreDelta:    scoreAfter - scoreBefore,
 	}

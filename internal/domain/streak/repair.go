@@ -74,6 +74,7 @@ type streakRow struct {
 	last, lostLast   *time.Time
 	lost             *int
 	lastRepair       *time.Time
+	boostUntil       *time.Time
 	today            time.Time
 }
 
@@ -81,12 +82,12 @@ func loadStreakRow(ctx context.Context, q rowQuerier, userID string) (streakRow,
 	var r streakRow
 	err := q.QueryRow(ctx, `
 		SELECT COALESCE(s.current_streak, 0), COALESCE(s.longest_streak, 0), s.last_completed_date,
-		       s.lost_streak, s.lost_last_date, s.last_repair_at, local_today(i.timezone)
+		       s.lost_streak, s.lost_last_date, s.last_repair_at, s.boost_until, local_today(i.timezone)
 		  FROM (SELECT $1::uuid AS id) x
 		  LEFT JOIN users u ON u.id = x.id
 		  LEFT JOIN institutions i ON i.id = u.institution_id
 		  LEFT JOIN streaks s ON s.user_id = x.id`, userID).
-		Scan(&r.current, &r.longest, &r.last, &r.lost, &r.lostLast, &r.lastRepair, &r.today)
+		Scan(&r.current, &r.longest, &r.last, &r.lost, &r.lostLast, &r.lastRepair, &r.boostUntil, &r.today)
 	return r, err
 }
 

@@ -32,6 +32,13 @@ type StreakInfo struct {
 	ProgressToMilestone int  `json:"progress_to_milestone"`
 
 	Repair *RepairOffer `json:"repair"` // nil when there is nothing to restore
+	Boost  BoostInfo    `json:"boost"`
+}
+
+// BoostInfo is the daily 2x window the first quiz of each local day opens.
+type BoostInfo struct {
+	ActiveUntil    *time.Time `json:"active_until"`    // nil when no window is open
+	AvailableToday bool       `json:"available_today"` // today's first quiz is still to come
 }
 
 func (s *Service) GetInfo(ctx context.Context, userID string) (*StreakInfo, error) {
@@ -51,6 +58,10 @@ func (s *Service) GetInfo(ctx context.Context, userID string) (*StreakInfo, erro
 		LongestStreak:     row.longest,
 		GraceWindowActive: row.grace(),
 		Repair:            row.offer(time.Now(), cfg),
+		Boost:             BoostInfo{AvailableToday: row.last == nil || row.last.Before(row.today)},
+	}
+	if row.boostUntil != nil && row.boostUntil.After(time.Now()) {
+		info.Boost.ActiveUntil = row.boostUntil
 	}
 	info.NextMilestone = nextMilestone(info.CurrentStreak)
 	info.ProgressToMilestone = info.CurrentStreak
@@ -218,7 +229,8 @@ func (s *Service) RecordCompletionTx(ctx context.Context, tx pgx.Tx, userID stri
 		          grace_window_active=false, milestone_7_claimed=$5,
 		          milestone_15_claimed=$6, milestone_30_claimed=$7, updated_at=now(),
 		          lost_streak = CASE WHEN $9 > 0 THEN $9 ELSE lost_streak END,
-		          lost_last_date = CASE WHEN $9 > 0 THEN $10::date ELSE lost_last_date END
+		          lost_last_date = CASE WHEN $9 > 0 THEN $10::date ELSE lost_last_date END,
+		          boost_until = $11
 		    WHERE user_id=$1
 		 ), u AS (
 		   UPDATE users
@@ -229,6 +241,9 @@ func (s *Service) RecordCompletionTx(ctx context.Context, tx pgx.Tx, userID stri
 		 SELECT $1, bt FROM unnest($8::text[]) AS bt
 		 ON CONFLICT DO NOTHING`,
 		userID, current, longest, todayDate, m7, m15, m30, badges, lostStreak, nullableDate(lostLast),
+		// Only the day's first completion gets here, so this opens the day's
+		// one 2x window; later quizzes that day earn double inside it.
+		clock().Add(time.Duration(cfg.DailyBoostMinutes*float64(time.Minute))),
 	); err != nil {
 		return 0, err
 	}

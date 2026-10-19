@@ -26,6 +26,8 @@ type Config struct {
 	StreakRepairCostPerDay float64         `json:"streak_repair_cost_per_day"`
 	StreakRepairMinCost    float64         `json:"streak_repair_min_cost"`
 	StreakRepairMaxCost    float64         `json:"streak_repair_max_cost"`
+	DailyBoostMinutes      float64         `json:"daily_boost_minutes"`
+	DailyBoostMultiplier   float64         `json:"daily_boost_multiplier"`
 	ConfidenceMultipliers  ConfidenceTable `json:"confidence_multiplier_table"`
 }
 
@@ -77,6 +79,8 @@ func loadConfigUncached(ctx context.Context, db configQuerier) (*Config, error) 
 		StreakRepairCostPerDay: parseFloat(kv["streak_repair_cost_per_day"], 20),
 		StreakRepairMinCost:    parseFloat(kv["streak_repair_min_cost"], 100),
 		StreakRepairMaxCost:    parseFloat(kv["streak_repair_max_cost"], 1500),
+		DailyBoostMinutes:      parseFloat(kv["daily_boost_minutes"], 30),
+		DailyBoostMultiplier:   parseFloat(kv["daily_boost_multiplier"], 2),
 	}
 
 	// Confidence table

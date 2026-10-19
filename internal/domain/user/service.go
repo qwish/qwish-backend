@@ -69,7 +69,10 @@ type Profile struct {
 	// GET /avatars/{id}?persona=&tier=&mood=. Persona is nil until one is earned.
 	AvatarPersona *string `json:"avatar_persona"`
 	AvatarTier    int     `json:"avatar_tier"`
-	AvatarMood    string  `json:"avatar_mood"`
+	// Equipped border and flair ids (cosmetics catalog); nil = none.
+	EquippedBorder *string `json:"equipped_border"`
+	EquippedFlair  *string `json:"equipped_flair"`
+	AvatarMood     string  `json:"avatar_mood"`
 }
 
 type InstInfo struct {
@@ -88,6 +91,8 @@ type PublicProfile struct {
 	Badges           []string `json:"badges"`
 	AvatarPersona    *string  `json:"avatar_persona"`
 	AvatarTier       int      `json:"avatar_tier"`
+	EquippedBorder   *string  `json:"equipped_border"`
+	EquippedFlair    *string  `json:"equipped_flair"`
 
 	// Sections the learner has chosen to show. Hidden sections are blanked below.
 	VisibleSections []string              `json:"visible_sections"`
@@ -196,11 +201,11 @@ func (s *Service) GetProfile(ctx context.Context, userID string) (*Profile, erro
 		`SELECT u.id, u.full_name, u.display_name, u.email, u.role, u.institution_id,
 		        u.status, u.total_points, u.current_streak, u.longest_streak, u.member_since, u.last_active_at,
 		        COALESCE(u.date_of_birth > current_date - interval '18 years', false),
-		        parental_consent_required(u.id), u.avatar_persona, u.avatar_tier, `+avatarMoodSQL+`
+		        parental_consent_required(u.id), u.avatar_persona, u.avatar_tier, u.equipped_border, u.equipped_flair, `+avatarMoodSQL+`
 		 FROM users u WHERE u.id = $1 AND u.deleted_at IS NULL`, userID,
 	).Scan(&p.ID, &p.FullName, &p.DisplayName, &p.Email, &p.Role, &instID,
 		&p.Status, &p.TotalPoints, &p.CurrentStreak, &p.LongestStreak, &p.MemberSince, &p.LastActiveAt,
-		&p.IsMinor, &p.ParentalConsentRequired, &p.AvatarPersona, &p.AvatarTier, &p.AvatarMood)
+		&p.IsMinor, &p.ParentalConsentRequired, &p.AvatarPersona, &p.AvatarTier, &p.EquippedBorder, &p.EquippedFlair, &p.AvatarMood)
 	if err != nil {
 		return nil, err
 	}
@@ -230,11 +235,11 @@ func (s *Service) GetPublicProfile(ctx context.Context, viewerID, targetID strin
 		        COALESCE(u.date_of_birth > current_date - interval '18 years', false)
 		          AND NOT EXISTS (SELECT 1 FROM parent_student_links l
 		                           WHERE l.student_id = u.id AND l.status = 'active'),
-		        u.avatar_persona, u.avatar_tier
+		        u.avatar_persona, u.avatar_tier, u.equipped_border, u.equipped_flair
 		 FROM users u
 		 LEFT JOIN institutions i ON i.id = u.institution_id
 		 WHERE u.id = $1 AND u.deleted_at IS NULL AND u.status = 'active'`, targetID,
-	).Scan(&p.ID, &p.DisplayName, &instName, &p.TotalPoints, &p.CurrentStreak, &p.LongestStreak, &profilePrivate, &recruiterVisible, &hidden, &interestSlugs, &consentRequired, &p.AvatarPersona, &p.AvatarTier)
+	).Scan(&p.ID, &p.DisplayName, &instName, &p.TotalPoints, &p.CurrentStreak, &p.LongestStreak, &profilePrivate, &recruiterVisible, &hidden, &interestSlugs, &consentRequired, &p.AvatarPersona, &p.AvatarTier, &p.EquippedBorder, &p.EquippedFlair)
 	if err != nil {
 		return nil, err
 	}

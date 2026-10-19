@@ -28,7 +28,7 @@ func TestPublicProfileShowsStanding(t *testing.T) {
 	defer pool.Close()
 	_, err = pool.Exec(ctx, `
  CREATE TEMP TABLE users(id text,display_name text,institution_id text,total_points int,current_streak int,longest_streak int,profile_private bool,recruiter_visible bool,deleted_at timestamptz,status text,role text,member_since timestamptz,
-   hidden_profile_sections text[] NOT NULL DEFAULT '{}',interest_domains text[] NOT NULL DEFAULT '{}',date_of_birth date,avatar_persona text,avatar_tier int NOT NULL DEFAULT 1);
+   hidden_profile_sections text[] NOT NULL DEFAULT '{}',interest_domains text[] NOT NULL DEFAULT '{}',date_of_birth date,avatar_persona text,avatar_tier int NOT NULL DEFAULT 1,equipped_border text,equipped_flair text);
  CREATE TEMP TABLE parent_student_links(student_id text,status text);
  CREATE TEMP TABLE user_profile_entries(user_id text,kind text,subtype text,title text,org text,start_date date,end_date date,ongoing bool,skills text[],pinned bool,status text);
  CREATE TEMP TABLE institutions(id text,name text);
@@ -52,6 +52,7 @@ func TestPublicProfileShowsStanding(t *testing.T) {
    ('a5','me','q2','abandoned',now(),0,10);
  INSERT INTO question_responses SELECT a, n<=c FROM (VALUES('a1',9,10),('a2',8,10),('a3',6,10),('a4',2,3)) v(a,c,t), generate_series(1,t) n;
  INSERT INTO badges VALUES('me','first_quiz',now()),('me','streak_7',now());
+ UPDATE users SET equipped_border='gold', equipped_flair='streak_30' WHERE id='me';
  `)
 	if err != nil {
 		t.Fatal(err)
@@ -80,5 +81,8 @@ func TestPublicProfileShowsStanding(t *testing.T) {
 	}
 	if p.BadgeCount != 2 {
 		t.Fatalf("badge count = %d", p.BadgeCount)
+	}
+	if p.EquippedBorder == nil || *p.EquippedBorder != "gold" || p.EquippedFlair == nil || *p.EquippedFlair != "streak_30" {
+		t.Fatalf("equipped = %v %v, want gold streak_30", p.EquippedBorder, p.EquippedFlair)
 	}
 }

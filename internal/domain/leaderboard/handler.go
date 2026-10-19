@@ -41,6 +41,8 @@ type Entry struct {
 	CurrentStreak   int     `json:"current_streak"`
 	AvatarPersona   *string `json:"avatar_persona"`
 	AvatarTier      int     `json:"avatar_tier"`
+	EquippedBorder  *string `json:"equipped_border"`
+	EquippedFlair   *string `json:"equipped_flair"`
 }
 
 // Standing reports where score would rank among eligible learners in a scope,

@@ -23,6 +23,9 @@ type Config struct {
 	ComboMultiplierStep    float64         `json:"combo_multiplier_step"`
 	ClueRevealDeductionPer float64         `json:"clue_reveal_deduction_per_clue"`
 	PointsExpiryMonths     float64         `json:"points_expiry_months"`
+	StreakRepairCostPerDay float64         `json:"streak_repair_cost_per_day"`
+	StreakRepairMinCost    float64         `json:"streak_repair_min_cost"`
+	StreakRepairMaxCost    float64         `json:"streak_repair_max_cost"`
 	ConfidenceMultipliers  ConfidenceTable `json:"confidence_multiplier_table"`
 }
 
@@ -71,6 +74,9 @@ func loadConfigUncached(ctx context.Context, db configQuerier) (*Config, error) 
 		ComboMultiplierStep:    parseFloat(kv["combo_multiplier_step"], 0.5),
 		ClueRevealDeductionPer: parseFloat(kv["clue_reveal_deduction_per_clue"], 0.25),
 		PointsExpiryMonths:     parseFloat(kv["points_expiry_months"], 6),
+		StreakRepairCostPerDay: parseFloat(kv["streak_repair_cost_per_day"], 20),
+		StreakRepairMinCost:    parseFloat(kv["streak_repair_min_cost"], 100),
+		StreakRepairMaxCost:    parseFloat(kv["streak_repair_max_cost"], 1500),
 	}
 
 	// Confidence table

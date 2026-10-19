@@ -626,6 +626,7 @@ func main() {
 				r.Get("/users/me/points", pointsH.GetBalance)
 				r.Get("/users/me/points/ledger", pointsH.GetLedger)
 				r.With(mw.RequireUserRecord()).Get("/users/me/streak", streakH.GetStreak)
+				r.With(mw.RequireUserRecord(), mw.RateLimitByUser(10, time.Minute)).Post("/users/me/streak/repair", streakH.Repair)
 				r.With(mw.RequireUserRecord(), mw.RateLimitByUser(120, time.Minute)).Get("/users/me/rank", userH.GetMyRank)
 				r.Get("/users/me/profile-views", userH.GetMyProfileViews)
 				r.Get("/users/me/milestones", responseCache.Wrap(10*time.Second, userH.GetMyMilestones))

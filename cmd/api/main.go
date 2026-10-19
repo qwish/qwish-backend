@@ -42,6 +42,7 @@ import (
 	"github.com/qwish/backend/internal/domain/onboarding"
 	"github.com/qwish/backend/internal/domain/onboardingsession"
 	"github.com/qwish/backend/internal/domain/parent"
+	"github.com/qwish/backend/internal/domain/cosmetics"
 	"github.com/qwish/backend/internal/domain/points"
 	"github.com/qwish/backend/internal/domain/portfolio"
 	"github.com/qwish/backend/internal/domain/push"
@@ -131,6 +132,7 @@ func main() {
 	attemptH := attempt.NewHandler(attemptSvc)
 	attemptH.SetIntegrityVerifier(integrityVerifier)
 	pointsH := points.NewHandler(pool)
+	cosmeticsH := cosmetics.NewHandler(cosmetics.NewService(pool))
 	streakH := streak.NewHandler(streakSvc)
 	leaderboardH := leaderboard.NewHandler(pool)
 	userSvc.SetStandings(leaderboardH)
@@ -623,6 +625,9 @@ func main() {
 				r.Get("/users/me/attempts", userH.GetMyAttempts)
 				r.With(mw.RequireUserRecord()).Get("/users/me/avatar", userH.GetMyAvatar)
 				r.With(mw.RequireUserRecord(), mw.RateLimitByUser(30, time.Minute)).Put("/users/me/avatar", userH.WearMyAvatar)
+				r.With(mw.RequireUserRecord()).Get("/users/me/cosmetics", cosmeticsH.Get)
+				r.With(mw.RequireUserRecord(), mw.RateLimitByUser(20, time.Minute)).Post("/users/me/cosmetics/{id}/purchase", cosmeticsH.Purchase)
+				r.With(mw.RequireUserRecord(), mw.RateLimitByUser(30, time.Minute)).Put("/users/me/cosmetics/equipped", cosmeticsH.Equip)
 				r.Get("/users/me/points", pointsH.GetBalance)
 				r.Get("/users/me/points/ledger", pointsH.GetLedger)
 				r.With(mw.RequireUserRecord()).Get("/users/me/streak", streakH.GetStreak)

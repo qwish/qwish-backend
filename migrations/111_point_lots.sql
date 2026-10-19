@@ -33,11 +33,18 @@ CREATE TRIGGER points_ledger_set_remaining BEFORE INSERT ON points_ledger
   FOR EACH ROW EXECUTE FUNCTION points_ledger_set_remaining();
 
 -- Debits consume the soonest-expiring credits first (never-expiring last).
--- Every balance change UPDATEs the users row first, so callers already hold
--- that row's lock and two debits for one user cannot interleave here.
+-- The open lots are locked before they are read: not every writer holds the
+-- users row lock (admin AdjustPoints doesn't), and without this a second
+-- concurrent debit re-applied its stale reading to the first one's result
+-- and drove a lot below zero. Each statement here gets a fresh snapshot, so
+-- the read below sees whatever the lock waited for.
 CREATE OR REPLACE FUNCTION points_ledger_consume() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+  PERFORM 1 FROM points_ledger
+   WHERE user_id = NEW.user_id AND remaining > 0
+   ORDER BY id
+     FOR UPDATE;
   WITH lots AS (
     SELECT id, remaining,
            SUM(remaining) OVER (ORDER BY expires_at NULLS LAST, created_at, id) - remaining AS before

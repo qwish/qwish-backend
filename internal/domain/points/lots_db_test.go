@@ -84,3 +84,53 @@ func TestLotBackfill(t *testing.T) {
 		t.Fatalf("balance above credits: remaining = %v, want [300 300 300]", got)
 	}
 }
+
+// Admin AdjustPoints writes its ledger row without holding the users lock, so
+// two debits can reach the consume trigger at once. The second must see what
+// the first left, not drive a lot below zero.
+func TestConcurrentDebitsNeverOverdrawALot(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	id := pointsUser(t, db, 500)
+	if _, err := db.Exec(ctx, `INSERT INTO points_ledger (user_id, amount, reason, balance_after, expires_at)
+		VALUES ($1,500,'quiz_attempt',500, now() + interval '30 days')`, id); err != nil {
+		t.Fatal(err)
+	}
+	debit := `INSERT INTO points_ledger (user_id, amount, reason, balance_after) VALUES ($1,-300,'manual_adjustment',0)`
+	tx1, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx1.Rollback(ctx)
+	if _, err := tx1.Exec(ctx, debit, id); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		tx2, err := db.Begin(ctx)
+		if err != nil {
+			done <- err
+			return
+		}
+		defer tx2.Rollback(ctx)
+		if _, err := tx2.Exec(ctx, debit, id); err != nil {
+			done <- err
+			return
+		}
+		done <- tx2.Commit(ctx)
+	}()
+	time.Sleep(300 * time.Millisecond) // let the second debit reach the lot and wait on it
+	if err := tx1.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var remaining int64
+	if err := db.QueryRow(ctx, `SELECT remaining FROM points_ledger WHERE user_id=$1 AND amount > 0`, id).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("lot remaining = %d after 600 debited from 500, want 0", remaining)
+	}
+}

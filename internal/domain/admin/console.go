@@ -344,8 +344,8 @@ func (h *Handler) StudentProfile(w http.ResponseWriter, r *http.Request) {
 	var expiring int64
 	var expiringAt *time.Time
 	h.db.QueryRow(r.Context(), `
-		SELECT COALESCE(SUM(amount),0), MIN(expires_at) FROM points_ledger
-		 WHERE user_id=$1 AND amount > 0 AND expires_at > now() AND expires_at <= now() + interval '30 days'`, id,
+		SELECT COALESCE(SUM(remaining),0), MIN(expires_at) FROM points_ledger
+		 WHERE user_id=$1 AND remaining > 0 AND expires_at > now() AND expires_at <= now() + interval '30 days'`, id,
 	).Scan(&expiring, &expiringAt)
 	resp := map[string]interface{}{
 		"id": id, "display_name": name, "email": email, "status": status, "institution": inst,

@@ -2105,8 +2105,8 @@ func (h *Handler) PointsSummaryReport(w http.ResponseWriter, r *http.Request) {
 	srows, _ := h.db.Query(r.Context(),
 		`SELECT u.id, u.display_name, u.total_points,
 		        COALESCE((
-		          SELECT SUM(amount) FROM points_ledger
-		          WHERE user_id=u.id AND amount > 0
+		          SELECT SUM(remaining) FROM points_ledger
+		          WHERE user_id=u.id AND remaining > 0
 		            AND expires_at IS NOT NULL
 		            AND expires_at <= now() + INTERVAL '30 days'
 		            AND expires_at > now()

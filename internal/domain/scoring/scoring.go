@@ -65,7 +65,12 @@ func loadConfigUncached(ctx context.Context, db configQuerier) (*Config, error) 
 		rows.Scan(&k, &v)
 		kv[k] = v
 	}
+	return configFromKV(kv), nil
+}
 
+// configFromKV builds the config from point_economy_config rows, each missing
+// key taking its default. nil gives every default.
+func configFromKV(kv map[string]json.RawMessage) *Config {
 	cfg := &Config{
 		BasePointsPerQuestion:  parseFloat(kv["base_points_per_question"], 10),
 		PerformanceBonusPct75:  parseFloat(kv["performance_bonus_pct_75"], 20),
@@ -96,7 +101,7 @@ func loadConfigUncached(ctx context.Context, db configQuerier) (*Config, error) 
 		json.Unmarshal(v, &ct)
 	}
 	cfg.ConfidenceMultipliers = ct
-	return cfg, nil
+	return cfg
 }
 
 func parseFloat(raw json.RawMessage, fallback float64) float64 {
@@ -227,11 +232,13 @@ func ConfigFromSnapshot(raw json.RawMessage) (*Config, error) {
 	if raw == nil {
 		return nil, fmt.Errorf("no config snapshot")
 	}
-	var cfg Config
-	if err := json.Unmarshal(raw, &cfg); err != nil {
+	// Decode over the defaults: a snapshot taken before a key existed (e.g.
+	// the daily boost) must not read it as 0.
+	cfg := configFromKV(nil)
+	if err := json.Unmarshal(raw, cfg); err != nil {
 		return nil, err
 	}
-	return &cfg, nil
+	return cfg, nil
 }
 
 // QwishScoreFactors holds the inputs for the Insights diagnostic components.

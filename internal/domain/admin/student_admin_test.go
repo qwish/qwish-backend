@@ -97,3 +97,38 @@ func TestMergeMovesLedger(t *testing.T) {
 		t.Fatalf("lots=%d total=%d rows left on merged=%d, want 140 140 0", lots, total, left)
 	}
 }
+
+// Borders the merged account paid for (its spend rows move with the ledger)
+// must move too, or the kept learner has paid for items they don't own.
+func TestMergeMovesPurchasedCosmetics(t *testing.T) {
+	pool := openTestDB(t)
+	ctx := context.Background()
+	tag := fmt.Sprintf("%d", time.Now().UnixNano())
+	var keepID, mergeID, actorID string
+	for _, u := range []struct {
+		label string
+		dest  *string
+	}{{"keep", &keepID}, {"merge", &mergeID}, {"actor", &actorID}} {
+		if err := pool.QueryRow(ctx, `INSERT INTO users (supabase_uid, full_name, display_name, email, role)
+			VALUES (gen_random_uuid(), $1, $1, $2, 'student') RETURNING id`,
+			u.label+tag, u.label+"-"+tag+"@example.test").Scan(u.dest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		pool.Exec(context.Background(), `DELETE FROM users WHERE id = ANY($1)`, []string{keepID, mergeID, actorID})
+	})
+	// Both own ocean; only the merged account owns neon.
+	if _, err := pool.Exec(ctx, `INSERT INTO user_cosmetics (user_id, item_id) VALUES ($1,'ocean'),($2,'ocean'),($2,'neon')`, keepID, mergeID); err != nil {
+		t.Fatal(err)
+	}
+	if err := MergeStudents(ctx, pool, keepID, mergeID, actorID); err != nil {
+		t.Fatal(err)
+	}
+	var kept, left int
+	pool.QueryRow(ctx, `SELECT COUNT(*) FROM user_cosmetics WHERE user_id=$1`, keepID).Scan(&kept)
+	pool.QueryRow(ctx, `SELECT COUNT(*) FROM user_cosmetics WHERE user_id=$1`, mergeID).Scan(&left)
+	if kept != 2 || left != 0 {
+		t.Fatalf("kept owns %d items, merged still owns %d; want 2, 0", kept, left)
+	}
+}

@@ -869,7 +869,8 @@ func (s *Service) Complete(ctx context.Context, userID, attemptID string) (*Comp
 		`WITH att AS (
 		   UPDATE quiz_attempts
 		      SET status='completed', score_pct=$1, points_delta=$2,
-		          total_correct=$3, total_questions=$4, completed_at=now(), qwish_score_after=$9
+		          total_correct=$3, total_questions=$4, completed_at=now(), qwish_score_after=$9,
+		          boost_applied=$10
 		    WHERE id=$5
 		 ), bal AS (
 		   UPDATE users
@@ -885,7 +886,7 @@ func (s *Service) Complete(ctx context.Context, userID, attemptID string) (*Comp
 		   (SELECT total_points FROM users WHERE id=$6)
 		 )`,
 		scorePct, finalPoints, totalCorrect, totalQuestions, attemptID,
-		userID, isRepeatAttempt, expiresAt, scoreAfter,
+		userID, isRepeatAttempt, expiresAt, scoreAfter, boostApplied,
 	).Scan(&newBalance)
 	if err != nil {
 		return nil, err
@@ -1027,12 +1028,13 @@ func (s *Service) GetResult(ctx context.Context, userID, attemptID string) (map[
 	var completedAt *time.Time
 	var quizID string
 	var quizTitle string
+	var boostApplied bool
 
 	err := s.db.QueryRow(ctx,
-		`SELECT qa.quiz_id,q.title,qa.status,COALESCE(qa.score_pct,0),COALESCE(qa.points_delta,0),COALESCE(qa.total_correct,0),COALESCE(qa.total_questions,0),qa.completed_at
+		`SELECT qa.quiz_id,q.title,qa.status,COALESCE(qa.score_pct,0),COALESCE(qa.points_delta,0),COALESCE(qa.total_correct,0),COALESCE(qa.total_questions,0),qa.completed_at,qa.boost_applied
 		 FROM quiz_attempts qa JOIN quizzes q ON q.id=qa.quiz_id WHERE qa.id=$1 AND qa.user_id=$2`,
 		attemptID, userID,
-	).Scan(&quizID, &quizTitle, &status, &scorePct, &pointsDelta, &totalCorrect, &totalQuestions, &completedAt)
+	).Scan(&quizID, &quizTitle, &status, &scorePct, &pointsDelta, &totalCorrect, &totalQuestions, &completedAt, &boostApplied)
 	if err != nil {
 		return nil, err
 	}
@@ -1076,6 +1078,7 @@ func (s *Service) GetResult(ctx context.Context, userID, attemptID string) (map[
 		"total_questions":    totalQuestions,
 		"completed_at":       completedAt,
 		"question_breakdown": breakdown,
+		"boost_applied":      boostApplied,
 	}
 	return result, nil
 }

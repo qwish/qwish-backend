@@ -145,11 +145,6 @@ func (s *Scheduler) announcementRecipients(ctx context.Context, announcementID, 
 func (s *Scheduler) ExpirePoints(ctx context.Context) error {
 	log.Println("[cron] running expire-points")
 
-	cfg, err := scoring.LoadConfig(ctx, s.db)
-	if err != nil {
-		return err
-	}
-
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -172,7 +167,11 @@ func (s *Scheduler) ExpirePoints(ctx context.Context) error {
 	// sum over prior entries is subtracted first, so the second entry can only
 	// take what the first one left, and balance_after stays a truthful running
 	// figure rather than each row independently reading the same starting value.
-	expiry := time.Now().AddDate(0, int(cfg.PointsExpiryMonths), 0)
+	//
+	// A credit that already has an expiry row is never expired again: during a
+	// deploy the old server can run this job after migration 111, writing the
+	// expiry row without closing the lot. Such lots are just closed. Zero
+	// deductions write no row, and a deduction never itself expires.
 	ct, err := tx.Exec(ctx, `
 		WITH due AS (
 		  SELECT pl.id, pl.user_id, pl.remaining,
@@ -183,6 +182,13 @@ func (s *Scheduler) ExpirePoints(ctx context.Context) error {
 		    FROM points_ledger pl
 		    JOIN users u ON u.id = pl.user_id
 		   WHERE pl.expires_at <= now() AND pl.remaining > 0
+		     AND NOT EXISTS (SELECT 1 FROM points_ledger e
+		                      WHERE e.reference_id = pl.id AND e.reason = 'expiry')
+		), closed AS (
+		  UPDATE points_ledger p SET remaining = 0
+		   WHERE p.expires_at <= now() AND p.remaining > 0
+		     AND EXISTS (SELECT 1 FROM points_ledger e
+		                  WHERE e.reference_id = p.id AND e.reason = 'expiry')
 		), calc AS (
 		  SELECT id, user_id,
 		         LEAST(remaining, GREATEST(0, total_points - taken_before)) AS deduction,
@@ -200,8 +206,8 @@ func (s *Scheduler) ExpirePoints(ctx context.Context) error {
 		   WHERE u.id = t.user_id
 		)
 		INSERT INTO points_ledger (user_id, amount, reason, reference_id, balance_after, expires_at)
-		SELECT user_id, -deduction, 'expiry', id, balance_before - deduction, $1
-		  FROM calc`, expiry)
+		SELECT user_id, -deduction, 'expiry', id, balance_before - deduction, NULL
+		  FROM calc WHERE deduction > 0`)
 	if err != nil {
 		return err
 	}

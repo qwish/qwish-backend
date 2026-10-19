@@ -18,6 +18,9 @@ type RepairOffer struct {
 	LostStreak int    `json:"lost_streak"`
 	RestoresTo int    `json:"restores_to"`
 	ExpiresOn  string `json:"expires_on"` // last local day the offer stands, YYYY-MM-DD
+	// DaysLeft after today in the learner's local day (0 = today is the last),
+	// so a phone in another timezone doesn't miscount it.
+	DaysLeft int `json:"days_left"`
 }
 
 func repairCost(lost int, cfg *scoring.Config) int64 {
@@ -47,6 +50,7 @@ func repairOffer(lost, current int, lostLast, today time.Time, lastRepair *time.
 		LostStreak: lost,
 		RestoresTo: lost + current,
 		ExpiresOn:  expires.Format("2006-01-02"),
+		DaysLeft:   int(expires.Sub(today).Hours() / 24),
 	}
 }
 

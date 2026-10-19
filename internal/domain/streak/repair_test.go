@@ -31,8 +31,12 @@ func TestRepairOfferWindow(t *testing.T) {
 		t.Error("L+3 should be repairable")
 	}
 	o := repairOffer(10, 0, L, day(5), nil, now, repairCfg)
-	if o == nil || o.ExpiresOn != "2026-10-06" {
-		t.Errorf("L+5 offer = %+v, want expires 2026-10-06", o)
+	if o == nil || o.ExpiresOn != "2026-10-06" || o.DaysLeft != 0 {
+		t.Errorf("L+5 offer = %+v, want expires 2026-10-06 with 0 days left", o)
+	}
+	// Days left are counted in the learner's local day, not the phone's.
+	if o := repairOffer(10, 0, L, day(3), nil, now, repairCfg); o == nil || o.DaysLeft != 2 {
+		t.Errorf("L+3 offer = %+v, want 2 days left", o)
 	}
 	if repairOffer(10, 0, L, day(6), nil, now, repairCfg) != nil {
 		t.Error("L+6 should be past the window")

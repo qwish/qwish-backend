@@ -80,4 +80,16 @@ func TestCompleteDoublesPointsInsideDailyWindow(t *testing.T) {
 	if b.PointsDelta != 2*p.PointsDelta || !b.BoostApplied {
 		t.Fatalf("boosted: %d points (boost %v), want %d", b.PointsDelta, b.BoostApplied, 2*p.PointsDelta)
 	}
+	// Reopening the result from history still says the window doubled it.
+	for student, want := range map[string]bool{plain: false, boosted: true} {
+		res := p
+		if want {
+			res = b
+		}
+		got, err := svc.GetResult(ctx, student, res.AttemptID)
+		must("result", err)
+		if got["boost_applied"] != want {
+			t.Fatalf("history boost_applied = %v, want %v", got["boost_applied"], want)
+		}
+	}
 }

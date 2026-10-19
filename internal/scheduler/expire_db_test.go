@@ -90,4 +90,48 @@ func TestExpiryTakesOnlyRemaining(t *testing.T) {
 	if balance != 300 || expired != -300 {
 		t.Fatalf("balance=%d expired=%d, want 300 -300", balance, expired)
 	}
+	var dated int
+	db.QueryRow(ctx, `SELECT COUNT(*) FROM points_ledger WHERE user_id=$1 AND reason='expiry' AND expires_at IS NOT NULL`, id).Scan(&dated)
+	if dated != 0 {
+		t.Fatalf("%d expiry rows carry an expires_at; a deduction never expires", dated)
+	}
+}
+
+// During a deploy the old server can run the nightly expiry after the new
+// schema is in: it writes the expiry row but leaves the credit's remaining
+// untouched. The new job must not expire that credit a second time.
+func TestExpirySkipsCreditsAlreadyExpired(t *testing.T) {
+	db, id := ledgerUser(t, 300, ledgerRow{500, at(-time.Minute)}, ledgerRow{300, nil})
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `INSERT INTO points_ledger (user_id, amount, reason, reference_id, balance_after)
+		SELECT user_id, -500, 'expiry', id, 300 FROM points_ledger WHERE user_id=$1 AND amount=500`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := New(db, nil, nil, nil, nil).ExpirePoints(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var balance, expired, oldRemaining int64
+	db.QueryRow(ctx, `SELECT total_points FROM users WHERE id=$1`, id).Scan(&balance)
+	db.QueryRow(ctx, `SELECT COALESCE(SUM(amount),0) FROM points_ledger WHERE user_id=$1 AND reason='expiry'`, id).Scan(&expired)
+	db.QueryRow(ctx, `SELECT remaining FROM points_ledger WHERE user_id=$1 AND amount=500`, id).Scan(&oldRemaining)
+	if balance != 300 || expired != -500 || oldRemaining != 0 {
+		t.Fatalf("balance=%d expired=%d old lot remaining=%d, want 300 -500 0", balance, expired, oldRemaining)
+	}
+}
+
+// A lot whose points the balance no longer holds closes without writing an
+// expiry row for 0.
+func TestExpiryWritesNoEmptyRows(t *testing.T) {
+	db, id := ledgerUser(t, 0, ledgerRow{100, at(-time.Minute)})
+	ctx := context.Background()
+	if err := New(db, nil, nil, nil, nil).ExpirePoints(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var rows int
+	var remaining int64
+	db.QueryRow(ctx, `SELECT COUNT(*) FROM points_ledger WHERE user_id=$1 AND reason='expiry'`, id).Scan(&rows)
+	db.QueryRow(ctx, `SELECT remaining FROM points_ledger WHERE user_id=$1 AND amount=100`, id).Scan(&remaining)
+	if rows != 0 || remaining != 0 {
+		t.Fatalf("expiry rows=%d remaining=%d, want 0 0", rows, remaining)
+	}
 }

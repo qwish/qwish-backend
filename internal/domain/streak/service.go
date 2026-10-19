@@ -286,7 +286,29 @@ func (s *Service) DailyReset(ctx context.Context) error {
 	// read) is reset in the same statement, keyed on the same date. It used to
 	// be a separate full-table sync whose error was dropped, so a failed sync
 	// zeroed streaks but left every dead streak showing on users indefinitely.
-	_, err = s.db.Exec(ctx,
+	//
+	// Locks are taken users-first, explicitly, as every completion and repair
+	// takes them; otherwise a learner finishing a quiz as this ran could
+	// deadlock with it. Postgres calls the order of a statement's WITH
+	// updates unpredictable, so the order is not left to the statement.
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx,
+		`SELECT u.id FROM users u
+		   LEFT JOIN streaks st ON st.user_id = u.id
+		   LEFT JOIN institutions i ON i.id = u.institution_id
+		  WHERE (u.current_streak > 0
+		         AND (u.last_completed_date IS NULL OR u.last_completed_date < local_today(i.timezone) - 2))
+		     OR (st.last_completed_date < local_today(i.timezone) - 2
+		         AND (st.current_streak > 0 OR st.grace_window_active))
+		  ORDER BY u.id
+		    FOR NO KEY UPDATE OF u`); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx,
 		`WITH s AS (
 		   UPDATE streaks st SET current_streak=0, grace_window_active=false,
 		          milestone_7_claimed=false, milestone_15_claimed=false, milestone_30_claimed=false,
@@ -300,6 +322,8 @@ func (s *Service) DailyReset(ctx context.Context) error {
 		 UPDATE users u SET current_streak=0, updated_at=now()
 		  WHERE (u.last_completed_date IS NULL
 		         OR u.last_completed_date < local_today((SELECT timezone FROM institutions WHERE id = u.institution_id)) - 2)
-		    AND u.current_streak > 0`)
-	return err
+		    AND u.current_streak > 0`); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

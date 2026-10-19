@@ -108,3 +108,34 @@ func TestInstitutionTimezoneRejectsInvalid(t *testing.T) {
 		t.Fatalf("valid timezone rejected: %v", err)
 	}
 }
+
+// A completion locks users then streaks. The reset used to lock a dead
+// streak and then its users row, so a learner finishing a quiz as the reset
+// ran could deadlock with it and have one side cancelled.
+func TestDailyResetLocksUsersBeforeStreaks(t *testing.T) {
+	pool, id := zonedStreak(t, "Asia/Kolkata", 3) // dead: the reset will touch it
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, `UPDATE users SET current_streak=5 WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	completion, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer completion.Rollback(ctx)
+	if _, err := completion.Exec(ctx, `SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE`, id); err != nil {
+		t.Fatal(err)
+	}
+	reset := make(chan error, 1)
+	go func() { reset <- NewService(pool).DailyReset(ctx) }()
+	time.Sleep(300 * time.Millisecond) // let the reset reach this learner's rows
+	if _, err := completion.Exec(ctx, `SELECT 1 FROM streaks WHERE user_id=$1 FOR NO KEY UPDATE`, id); err != nil {
+		t.Fatalf("completion lost to the reset: %v", err)
+	}
+	if err := completion.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-reset; err != nil {
+		t.Fatalf("reset failed: %v", err)
+	}
+}

@@ -28,8 +28,8 @@ func (h *Handler) GetBalance(w http.ResponseWriter, r *http.Request) {
 	var expiringAmount int64
 	var expiresAt *time.Time
 	h.db.QueryRow(r.Context(),
-		`SELECT COALESCE(SUM(amount),0), MIN(expires_at) FROM points_ledger
-		 WHERE user_id=$1 AND expires_at IS NOT NULL AND expires_at <= $2 AND amount > 0`,
+		`SELECT COALESCE(SUM(remaining),0), MIN(expires_at) FROM points_ledger
+		 WHERE user_id=$1 AND expires_at IS NOT NULL AND expires_at <= $2 AND remaining > 0`,
 		userID, soon,
 	).Scan(&expiringAmount, &expiresAt)
 

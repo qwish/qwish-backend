@@ -160,7 +160,7 @@ func (s *Scheduler) ExpirePoints(ctx context.Context) error {
 	}
 	// Read balances only after locking affected users; concurrent awards cannot
 	// leave expiry ledger balances based on an outdated snapshot.
-	if _, err = tx.Exec(ctx, `SELECT u.id FROM users u WHERE EXISTS(SELECT 1 FROM points_ledger pl WHERE pl.user_id=u.id AND pl.amount>0 AND pl.expires_at<=now() AND NOT EXISTS(SELECT 1 FROM points_ledger e WHERE e.reference_id=pl.id AND e.reason='expiry')) ORDER BY u.id FOR NO KEY UPDATE OF u`); err != nil {
+	if _, err = tx.Exec(ctx, `SELECT u.id FROM users u WHERE EXISTS(SELECT 1 FROM points_ledger pl WHERE pl.user_id=u.id AND pl.remaining>0 AND pl.expires_at<=now()) ORDER BY u.id FOR NO KEY UPDATE OF u`); err != nil {
 		return err
 	}
 	// Expire every due ledger entry in one statement. This was a read followed by
@@ -175,23 +175,22 @@ func (s *Scheduler) ExpirePoints(ctx context.Context) error {
 	expiry := time.Now().AddDate(0, int(cfg.PointsExpiryMonths), 0)
 	ct, err := tx.Exec(ctx, `
 		WITH due AS (
-		  SELECT pl.id, pl.user_id, pl.amount,
+		  SELECT pl.id, pl.user_id, pl.remaining,
 		         u.total_points,
-		         COALESCE(SUM(pl.amount) OVER (
+		         COALESCE(SUM(pl.remaining) OVER (
 		           PARTITION BY pl.user_id ORDER BY pl.expires_at, pl.id
 		           ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS taken_before
 		    FROM points_ledger pl
 		    JOIN users u ON u.id = pl.user_id
-		   WHERE pl.expires_at IS NOT NULL AND pl.expires_at <= now() AND pl.amount > 0
-		     AND NOT EXISTS (
-		       SELECT 1 FROM points_ledger e
-		        WHERE e.reference_id = pl.id AND e.reason = 'expiry'
-		     )
+		   WHERE pl.expires_at <= now() AND pl.remaining > 0
 		), calc AS (
-		  SELECT id, user_id, amount,
-		         LEAST(amount, GREATEST(0, total_points - taken_before)) AS deduction,
+		  SELECT id, user_id,
+		         LEAST(remaining, GREATEST(0, total_points - taken_before)) AS deduction,
 		         GREATEST(0, total_points - taken_before) AS balance_before
 		    FROM due
+		), spent AS (
+		  -- An expired lot is closed whatever was deducted for it.
+		  UPDATE points_ledger p SET remaining = 0 FROM calc c WHERE p.id = c.id
 		), bal AS (
 		  UPDATE users u
 		     SET total_points = GREATEST(0, u.total_points - t.total_deduction),

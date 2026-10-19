@@ -56,3 +56,44 @@ func TestMergeStudentsRejectsSelfMerge(t *testing.T) {
 		t.Fatal("expected merging a user into itself to fail")
 	}
 }
+
+// The merged student's points keep their expiry dates: their ledger rows move
+// with the balance, so the kept student's lots still add up to their total.
+func TestMergeMovesLedger(t *testing.T) {
+	pool := openTestDB(t)
+	ctx := context.Background()
+	tag := fmt.Sprintf("%d", time.Now().UnixNano())
+	var keepID, mergeID, actorID string
+	for _, u := range []struct {
+		label  string
+		points int
+		dest   *string
+	}{{"keep", 100, &keepID}, {"merge", 40, &mergeID}, {"actor", 0, &actorID}} {
+		if err := pool.QueryRow(ctx, `INSERT INTO users (supabase_uid, full_name, display_name, email, role, total_points)
+			VALUES (gen_random_uuid(), $1, $1, $2, 'student', $3) RETURNING id`,
+			u.label+tag, u.label+"-"+tag+"@example.test", u.points).Scan(u.dest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		ids := []string{keepID, mergeID, actorID}
+		pool.Exec(context.Background(), `DELETE FROM points_ledger WHERE user_id = ANY($1)`, ids)
+		pool.Exec(context.Background(), `DELETE FROM users WHERE id = ANY($1)`, ids)
+	})
+	for id, amount := range map[string]int{keepID: 100, mergeID: 40} {
+		if _, err := pool.Exec(ctx, `INSERT INTO points_ledger (user_id, amount, reason, balance_after, expires_at)
+			VALUES ($1,$2,'quiz_attempt',$2, now() + interval '30 days')`, id, amount); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := MergeStudents(ctx, pool, keepID, mergeID, actorID); err != nil {
+		t.Fatal(err)
+	}
+	var lots, total, left int64
+	pool.QueryRow(ctx, `SELECT COALESCE(SUM(remaining),0) FROM points_ledger WHERE user_id=$1`, keepID).Scan(&lots)
+	pool.QueryRow(ctx, `SELECT total_points FROM users WHERE id=$1`, keepID).Scan(&total)
+	pool.QueryRow(ctx, `SELECT COUNT(*) FROM points_ledger WHERE user_id=$1`, mergeID).Scan(&left)
+	if lots != 140 || total != 140 || left != 0 {
+		t.Fatalf("lots=%d total=%d rows left on merged=%d, want 140 140 0", lots, total, left)
+	}
+}

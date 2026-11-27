@@ -30,25 +30,49 @@ type StreakInfo struct {
 	GraceWindowActive   bool `json:"grace_window_active"`
 	NextMilestone       int  `json:"next_milestone"`
 	ProgressToMilestone int  `json:"progress_to_milestone"`
+
+	Repair *RepairOffer `json:"repair"` // nil when there is nothing to restore
+	Boost  BoostInfo    `json:"boost"`
+}
+
+// BoostInfo is the daily 2x window the first quiz of each local day opens.
+type BoostInfo struct {
+	ActiveUntil    *time.Time `json:"active_until"`    // nil when no window is open
+	AvailableToday bool       `json:"available_today"` // today's first quiz is still to come
 }
 
 func (s *Service) GetInfo(ctx context.Context, userID string) (*StreakInfo, error) {
-	info := &StreakInfo{}
-	// Derived from last_completed_date rather than trusting the stored column:
-	// the nightly reset is an in-process cron, so a restart across the wrong
-	// night used to leave a dead streak on display indefinitely.
-	err := s.db.QueryRow(ctx,
-		`SELECT COALESCE((SELECT CASE WHEN last_completed_date >= CURRENT_DATE - 2 THEN current_streak ELSE 0 END
-		                          FROM streaks WHERE user_id=$1), 0),
-		        COALESCE((SELECT longest_streak FROM streaks WHERE user_id=$1), 0),
-		        COALESCE((SELECT last_completed_date = CURRENT_DATE - 2 FROM streaks WHERE user_id=$1), false)`, userID,
-	).Scan(&info.CurrentStreak, &info.LongestStreak, &info.GraceWindowActive)
+	cfg, err := scoring.LoadConfig(ctx, s.db)
 	if err != nil {
 		return nil, err
+	}
+	// Derived from last_completed_date in the learner's local day rather than
+	// trusting the stored column: the nightly reset is an in-process cron, so
+	// a restart across the wrong night used to leave a dead streak on display.
+	row, err := loadStreakRow(ctx, s.db, userID)
+	if err != nil {
+		return nil, err
+	}
+	info := &StreakInfo{
+		CurrentStreak:     row.live(),
+		LongestStreak:     row.longest,
+		GraceWindowActive: row.grace(),
+		Repair:            row.offer(time.Now(), cfg),
+		Boost:             BoostInfo{AvailableToday: row.last == nil || row.last.Before(row.today)},
+	}
+	if row.boostUntil != nil && row.boostUntil.After(time.Now()) {
+		info.Boost.ActiveUntil = row.boostUntil
 	}
 	info.NextMilestone = nextMilestone(info.CurrentStreak)
 	info.ProgressToMilestone = info.CurrentStreak
 	return info, nil
+}
+
+func nullableDate(d string) *string {
+	if d == "" {
+		return nil
+	}
+	return &d
 }
 
 func nextMilestone(current int) int {
@@ -160,6 +184,12 @@ func (s *Service) RecordCompletionTx(ctx context.Context, tx pgx.Tx, userID stri
 		// Already completed today → no change
 		return 0, nil
 	}
+	// A break keeps what was lost so it can be repaired. Zero means the
+	// nightly reset already recorded it.
+	lostStreak, lostLast := 0, ""
+	if broke && current > 0 {
+		lostStreak, lostLast = current, *lastDate
+	}
 	current = next
 	if broke {
 		m7, m15, m30 = false, false, false
@@ -187,22 +217,7 @@ func (s *Service) RecordCompletionTx(ctx context.Context, tx pgx.Tx, userID stri
 	// Streak badges that depend only on the new streak length are decided here;
 	// top_10 depends on a rank the database has to compute, so it is added by
 	// the statement below rather than in Go.
-	streakBadges := []string{}
-	if current >= 3 {
-		streakBadges = append(streakBadges, "warming_up")
-	}
-	if current >= 7 {
-		streakBadges = append(streakBadges, "on_a_roll")
-	}
-	if current >= 14 {
-		streakBadges = append(streakBadges, "locked_in")
-	}
-	if current >= 30 {
-		streakBadges = append(streakBadges, "unstoppable")
-	}
-	if current >= 60 {
-		streakBadges = append(streakBadges, "iron_will")
-	}
+	badges := streakBadges(current)
 
 	// Both updates and every streak badge insert happen in one statement.
 	// This was up to six sequential round trips inside the transaction; none of
@@ -212,7 +227,10 @@ func (s *Service) RecordCompletionTx(ctx context.Context, tx pgx.Tx, userID stri
 		   UPDATE streaks
 		      SET current_streak=$2, longest_streak=$3, last_completed_date=$4,
 		          grace_window_active=false, milestone_7_claimed=$5,
-		          milestone_15_claimed=$6, milestone_30_claimed=$7, updated_at=now()
+		          milestone_15_claimed=$6, milestone_30_claimed=$7, updated_at=now(),
+		          lost_streak = CASE WHEN $9 > 0 THEN $9 ELSE lost_streak END,
+		          lost_last_date = CASE WHEN $9 > 0 THEN $10::date ELSE lost_last_date END,
+		          boost_until = $11
 		    WHERE user_id=$1
 		 ), u AS (
 		   UPDATE users
@@ -222,7 +240,10 @@ func (s *Service) RecordCompletionTx(ctx context.Context, tx pgx.Tx, userID stri
 		 INSERT INTO badges (user_id, badge_type)
 		 SELECT $1, bt FROM unnest($8::text[]) AS bt
 		 ON CONFLICT DO NOTHING`,
-		userID, current, longest, todayDate, m7, m15, m30, streakBadges,
+		userID, current, longest, todayDate, m7, m15, m30, badges, lostStreak, nullableDate(lostLast),
+		// Only the day's first completion gets here, so this opens the day's
+		// one 2x window; later quizzes that day earn double inside it.
+		clock().Add(time.Duration(cfg.DailyBoostMinutes*float64(time.Minute))),
 	); err != nil {
 		return 0, err
 	}
@@ -244,17 +265,19 @@ func (s *Service) RecordCompletionTx(ctx context.Context, tx pgx.Tx, userID stri
 func (s *Service) DailyReset(ctx context.Context) error {
 	// Activate grace window for users who didn't complete yesterday (and didn't already have grace active)
 	_, err := s.db.Exec(ctx,
-		`UPDATE streaks SET grace_window_active=true
-		 WHERE last_completed_date = (CURRENT_DATE - INTERVAL '2 days')::date
-		 AND grace_window_active=false
-		 AND current_streak > 0`)
+		`UPDATE streaks s SET grace_window_active=true
+		   FROM users u LEFT JOIN institutions i ON i.id = u.institution_id
+		  WHERE u.id = s.user_id
+		    AND s.last_completed_date = local_today(i.timezone) - 2
+		    AND s.grace_window_active=false
+		    AND s.current_streak > 0`)
 	if err != nil {
 		return err
 	}
 
 	// Reset streaks whose grace window has passed. Keyed on the date alone: the
 	// old version required grace_window_active, which only the query above sets
-	// and only on the single day last_completed_date = CURRENT_DATE - 2. Miss
+	// and only on the single day last_completed_date = local today - 2. Miss
 	// that one run (this cron lives in-process, so any restart or deploy can)
 	// and the flag stayed false forever, leaving a dead streak on display
 	// indefinitely. Date-keyed, every run heals whatever earlier runs missed.
@@ -263,15 +286,44 @@ func (s *Service) DailyReset(ctx context.Context) error {
 	// read) is reset in the same statement, keyed on the same date. It used to
 	// be a separate full-table sync whose error was dropped, so a failed sync
 	// zeroed streaks but left every dead streak showing on users indefinitely.
-	_, err = s.db.Exec(ctx,
+	//
+	// Locks are taken users-first, explicitly, as every completion and repair
+	// takes them; otherwise a learner finishing a quiz as this ran could
+	// deadlock with it. Postgres calls the order of a statement's WITH
+	// updates unpredictable, so the order is not left to the statement.
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx,
+		`SELECT u.id FROM users u
+		   LEFT JOIN streaks st ON st.user_id = u.id
+		   LEFT JOIN institutions i ON i.id = u.institution_id
+		  WHERE (u.current_streak > 0
+		         AND (u.last_completed_date IS NULL OR u.last_completed_date < local_today(i.timezone) - 2))
+		     OR (st.last_completed_date < local_today(i.timezone) - 2
+		         AND (st.current_streak > 0 OR st.grace_window_active))
+		  ORDER BY u.id
+		    FOR NO KEY UPDATE OF u`); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx,
 		`WITH s AS (
-		   UPDATE streaks SET current_streak=0, grace_window_active=false,
-		          milestone_7_claimed=false, milestone_15_claimed=false, milestone_30_claimed=false
-		    WHERE last_completed_date < (CURRENT_DATE - INTERVAL '2 days')::date
-		      AND (current_streak > 0 OR grace_window_active)
+		   UPDATE streaks st SET current_streak=0, grace_window_active=false,
+		          milestone_7_claimed=false, milestone_15_claimed=false, milestone_30_claimed=false,
+		          lost_streak = CASE WHEN st.current_streak > 0 THEN st.current_streak ELSE st.lost_streak END,
+		          lost_last_date = CASE WHEN st.current_streak > 0 THEN st.last_completed_date ELSE st.lost_last_date END
+		     FROM users u LEFT JOIN institutions i ON i.id = u.institution_id
+		    WHERE u.id = st.user_id
+		      AND st.last_completed_date < local_today(i.timezone) - 2
+		      AND (st.current_streak > 0 OR st.grace_window_active)
 		 )
-		 UPDATE users SET current_streak=0, updated_at=now()
-		  WHERE (last_completed_date IS NULL OR last_completed_date < (CURRENT_DATE - INTERVAL '2 days')::date)
-		    AND current_streak > 0`)
-	return err
+		 UPDATE users u SET current_streak=0, updated_at=now()
+		  WHERE (u.last_completed_date IS NULL
+		         OR u.last_completed_date < local_today((SELECT timezone FROM institutions WHERE id = u.institution_id)) - 2)
+		    AND u.current_streak > 0`); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

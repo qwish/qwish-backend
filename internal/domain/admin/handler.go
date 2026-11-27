@@ -127,8 +127,8 @@ func (h *Handler) Overview(w http.ResponseWriter, r *http.Request) {
 		(SELECT COUNT(*) FROM institutions WHERE status='pending' AND deleted_at IS NULL AND created_at < now() - interval '48 hours'),
 		(SELECT MIN(created_at) FROM institutions WHERE status='pending' AND deleted_at IS NULL),
 		(SELECT MIN(COALESCE(updated_at, created_at)) FROM quizzes WHERE status='pending_approval' AND deleted_at IS NULL),
-		(SELECT COALESCE(SUM(amount),0) FROM points_ledger WHERE amount > 0 AND expires_at > now() AND expires_at <= now() + interval '14 days'),
-		(SELECT COUNT(DISTINCT user_id) FROM points_ledger WHERE amount > 0 AND expires_at > now() AND expires_at <= now() + interval '14 days')`,
+		(SELECT COALESCE(SUM(remaining),0) FROM points_ledger WHERE remaining > 0 AND expires_at > now() AND expires_at <= now() + interval '14 days'),
+		(SELECT COUNT(DISTINCT user_id) FROM points_ledger WHERE remaining > 0 AND expires_at > now() AND expires_at <= now() + interval '14 days')`,
 	).Scan(&reportsOpen, &reportsHigh, &oldestReport, &contactNew, &instOver48h, &oldestInst, &oldestQuiz,
 		&expiring14d, &expiringLearners)
 

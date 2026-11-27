@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
@@ -26,6 +27,7 @@ import (
 	"github.com/qwish/backend/internal/domain/avatar"
 	"github.com/qwish/backend/internal/domain/college"
 	"github.com/qwish/backend/internal/domain/contact"
+	"github.com/qwish/backend/internal/domain/cosmetics"
 	"github.com/qwish/backend/internal/domain/curriculum"
 	"github.com/qwish/backend/internal/domain/demo"
 	"github.com/qwish/backend/internal/domain/enrollment"
@@ -130,6 +132,7 @@ func main() {
 	attemptH := attempt.NewHandler(attemptSvc)
 	attemptH.SetIntegrityVerifier(integrityVerifier)
 	pointsH := points.NewHandler(pool)
+	cosmeticsH := cosmetics.NewHandler(cosmetics.NewService(pool))
 	streakH := streak.NewHandler(streakSvc)
 	leaderboardH := leaderboard.NewHandler(pool)
 	userSvc.SetStandings(leaderboardH)
@@ -623,9 +626,13 @@ func main() {
 				r.Get("/users/me/attempts", userH.GetMyAttempts)
 				r.With(mw.RequireUserRecord()).Get("/users/me/avatar", userH.GetMyAvatar)
 				r.With(mw.RequireUserRecord(), mw.RateLimitByUser(30, time.Minute)).Put("/users/me/avatar", userH.WearMyAvatar)
+				r.With(mw.RequireUserRecord()).Get("/users/me/cosmetics", cosmeticsH.Get)
+				r.With(mw.RequireUserRecord(), mw.RateLimitByUser(20, time.Minute)).Post("/users/me/cosmetics/{id}/purchase", cosmeticsH.Purchase)
+				r.With(mw.RequireUserRecord(), mw.RateLimitByUser(30, time.Minute)).Put("/users/me/cosmetics/equipped", cosmeticsH.Equip)
 				r.Get("/users/me/points", pointsH.GetBalance)
 				r.Get("/users/me/points/ledger", pointsH.GetLedger)
 				r.With(mw.RequireUserRecord()).Get("/users/me/streak", streakH.GetStreak)
+				r.With(mw.RequireUserRecord(), mw.RateLimitByUser(10, time.Minute)).Post("/users/me/streak/repair", streakH.Repair)
 				r.With(mw.RequireUserRecord(), mw.RateLimitByUser(120, time.Minute)).Get("/users/me/rank", userH.GetMyRank)
 				r.Get("/users/me/profile-views", userH.GetMyProfileViews)
 				r.Get("/users/me/milestones", responseCache.Wrap(10*time.Second, userH.GetMyMilestones))

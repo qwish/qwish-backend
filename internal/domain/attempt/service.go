@@ -108,6 +108,8 @@ type CompleteResp struct {
 	// is 0 when every question had been seen before.
 	QwishScore      float64 `json:"qwish_score"`
 	QwishScoreDelta float64 `json:"qwish_score_delta"`
+	// BoostApplied is true when the daily 2x window doubled PointsDelta.
+	BoostApplied bool `json:"boost_applied"`
 }
 
 type QuestionBreakdownItem struct {
@@ -839,6 +841,15 @@ func (s *Service) Complete(ctx context.Context, userID, attemptID string) (*Comp
 		finalPoints = 0
 	}
 
+	// The daily 2x window is read before this completion updates the streak,
+	// so the quiz that opens the window is not itself doubled.
+	var boostActive bool
+	if err = tx.QueryRow(ctx, `SELECT COALESCE((SELECT boost_until > now() FROM streaks WHERE user_id=$1), false)`, userID).Scan(&boostActive); err != nil {
+		return nil, err
+	}
+	finalPoints = applyBoost(finalPoints, boostActive, cfg.DailyBoostMultiplier)
+	boostApplied := boostActive && finalPoints > 0
+
 	// Performance badge
 	badge := "needs_work"
 	if scorePct >= 75 {
@@ -858,7 +869,8 @@ func (s *Service) Complete(ctx context.Context, userID, attemptID string) (*Comp
 		`WITH att AS (
 		   UPDATE quiz_attempts
 		      SET status='completed', score_pct=$1, points_delta=$2,
-		          total_correct=$3, total_questions=$4, completed_at=now(), qwish_score_after=$9
+		          total_correct=$3, total_questions=$4, completed_at=now(), qwish_score_after=$9,
+		          boost_applied=$10
 		    WHERE id=$5
 		 ), bal AS (
 		   UPDATE users
@@ -874,7 +886,7 @@ func (s *Service) Complete(ctx context.Context, userID, attemptID string) (*Comp
 		   (SELECT total_points FROM users WHERE id=$6)
 		 )`,
 		scorePct, finalPoints, totalCorrect, totalQuestions, attemptID,
-		userID, isRepeatAttempt, expiresAt, scoreAfter,
+		userID, isRepeatAttempt, expiresAt, scoreAfter, boostApplied,
 	).Scan(&newBalance)
 	if err != nil {
 		return nil, err
@@ -956,6 +968,7 @@ func (s *Service) Complete(ctx context.Context, userID, attemptID string) (*Comp
 		BadgesAwarded:      awarded,
 		QuestionBreakdown:  breakdown,
 		IsRepeatAttempt:    isRepeatAttempt,
+		BoostApplied:       boostApplied,
 		QwishScore:         scoreAfter,
 		QwishScoreDelta:    scoreAfter - scoreBefore,
 	}
@@ -1015,12 +1028,13 @@ func (s *Service) GetResult(ctx context.Context, userID, attemptID string) (map[
 	var completedAt *time.Time
 	var quizID string
 	var quizTitle string
+	var boostApplied bool
 
 	err := s.db.QueryRow(ctx,
-		`SELECT qa.quiz_id,q.title,qa.status,COALESCE(qa.score_pct,0),COALESCE(qa.points_delta,0),COALESCE(qa.total_correct,0),COALESCE(qa.total_questions,0),qa.completed_at
+		`SELECT qa.quiz_id,q.title,qa.status,COALESCE(qa.score_pct,0),COALESCE(qa.points_delta,0),COALESCE(qa.total_correct,0),COALESCE(qa.total_questions,0),qa.completed_at,qa.boost_applied
 		 FROM quiz_attempts qa JOIN quizzes q ON q.id=qa.quiz_id WHERE qa.id=$1 AND qa.user_id=$2`,
 		attemptID, userID,
-	).Scan(&quizID, &quizTitle, &status, &scorePct, &pointsDelta, &totalCorrect, &totalQuestions, &completedAt)
+	).Scan(&quizID, &quizTitle, &status, &scorePct, &pointsDelta, &totalCorrect, &totalQuestions, &completedAt, &boostApplied)
 	if err != nil {
 		return nil, err
 	}
@@ -1064,6 +1078,7 @@ func (s *Service) GetResult(ctx context.Context, userID, attemptID string) (map[
 		"total_questions":    totalQuestions,
 		"completed_at":       completedAt,
 		"question_breakdown": breakdown,
+		"boost_applied":      boostApplied,
 	}
 	return result, nil
 }

@@ -23,6 +23,11 @@ type Config struct {
 	ComboMultiplierStep    float64         `json:"combo_multiplier_step"`
 	ClueRevealDeductionPer float64         `json:"clue_reveal_deduction_per_clue"`
 	PointsExpiryMonths     float64         `json:"points_expiry_months"`
+	StreakRepairCostPerDay float64         `json:"streak_repair_cost_per_day"`
+	StreakRepairMinCost    float64         `json:"streak_repair_min_cost"`
+	StreakRepairMaxCost    float64         `json:"streak_repair_max_cost"`
+	DailyBoostMinutes      float64         `json:"daily_boost_minutes"`
+	DailyBoostMultiplier   float64         `json:"daily_boost_multiplier"`
 	ConfidenceMultipliers  ConfidenceTable `json:"confidence_multiplier_table"`
 }
 
@@ -60,7 +65,12 @@ func loadConfigUncached(ctx context.Context, db configQuerier) (*Config, error) 
 		rows.Scan(&k, &v)
 		kv[k] = v
 	}
+	return configFromKV(kv), nil
+}
 
+// configFromKV builds the config from point_economy_config rows, each missing
+// key taking its default. nil gives every default.
+func configFromKV(kv map[string]json.RawMessage) *Config {
 	cfg := &Config{
 		BasePointsPerQuestion:  parseFloat(kv["base_points_per_question"], 10),
 		PerformanceBonusPct75:  parseFloat(kv["performance_bonus_pct_75"], 20),
@@ -71,6 +81,11 @@ func loadConfigUncached(ctx context.Context, db configQuerier) (*Config, error) 
 		ComboMultiplierStep:    parseFloat(kv["combo_multiplier_step"], 0.5),
 		ClueRevealDeductionPer: parseFloat(kv["clue_reveal_deduction_per_clue"], 0.25),
 		PointsExpiryMonths:     parseFloat(kv["points_expiry_months"], 6),
+		StreakRepairCostPerDay: parseFloat(kv["streak_repair_cost_per_day"], 20),
+		StreakRepairMinCost:    parseFloat(kv["streak_repair_min_cost"], 100),
+		StreakRepairMaxCost:    parseFloat(kv["streak_repair_max_cost"], 1500),
+		DailyBoostMinutes:      parseFloat(kv["daily_boost_minutes"], 30),
+		DailyBoostMultiplier:   parseFloat(kv["daily_boost_multiplier"], 2),
 	}
 
 	// Confidence table
@@ -86,7 +101,7 @@ func loadConfigUncached(ctx context.Context, db configQuerier) (*Config, error) 
 		json.Unmarshal(v, &ct)
 	}
 	cfg.ConfidenceMultipliers = ct
-	return cfg, nil
+	return cfg
 }
 
 func parseFloat(raw json.RawMessage, fallback float64) float64 {
@@ -217,11 +232,13 @@ func ConfigFromSnapshot(raw json.RawMessage) (*Config, error) {
 	if raw == nil {
 		return nil, fmt.Errorf("no config snapshot")
 	}
-	var cfg Config
-	if err := json.Unmarshal(raw, &cfg); err != nil {
+	// Decode over the defaults: a snapshot taken before a key existed (e.g.
+	// the daily boost) must not read it as 0.
+	cfg := configFromKV(nil)
+	if err := json.Unmarshal(raw, cfg); err != nil {
 		return nil, err
 	}
-	return &cfg, nil
+	return cfg, nil
 }
 
 // QwishScoreFactors holds the inputs for the Insights diagnostic components.

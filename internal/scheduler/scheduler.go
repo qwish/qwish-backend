@@ -145,11 +145,6 @@ func (s *Scheduler) announcementRecipients(ctx context.Context, announcementID, 
 func (s *Scheduler) ExpirePoints(ctx context.Context) error {
 	log.Println("[cron] running expire-points")
 
-	cfg, err := scoring.LoadConfig(ctx, s.db)
-	if err != nil {
-		return err
-	}
-
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -160,7 +155,7 @@ func (s *Scheduler) ExpirePoints(ctx context.Context) error {
 	}
 	// Read balances only after locking affected users; concurrent awards cannot
 	// leave expiry ledger balances based on an outdated snapshot.
-	if _, err = tx.Exec(ctx, `SELECT u.id FROM users u WHERE EXISTS(SELECT 1 FROM points_ledger pl WHERE pl.user_id=u.id AND pl.amount>0 AND pl.expires_at<=now() AND NOT EXISTS(SELECT 1 FROM points_ledger e WHERE e.reference_id=pl.id AND e.reason='expiry')) ORDER BY u.id FOR NO KEY UPDATE OF u`); err != nil {
+	if _, err = tx.Exec(ctx, `SELECT u.id FROM users u WHERE EXISTS(SELECT 1 FROM points_ledger pl WHERE pl.user_id=u.id AND pl.remaining>0 AND pl.expires_at<=now()) ORDER BY u.id FOR NO KEY UPDATE OF u`); err != nil {
 		return err
 	}
 	// Expire every due ledger entry in one statement. This was a read followed by
@@ -172,26 +167,36 @@ func (s *Scheduler) ExpirePoints(ctx context.Context) error {
 	// sum over prior entries is subtracted first, so the second entry can only
 	// take what the first one left, and balance_after stays a truthful running
 	// figure rather than each row independently reading the same starting value.
-	expiry := time.Now().AddDate(0, int(cfg.PointsExpiryMonths), 0)
+	//
+	// A credit that already has an expiry row is never expired again: during a
+	// deploy the old server can run this job after migration 111, writing the
+	// expiry row without closing the lot. Such lots are just closed. Zero
+	// deductions write no row, and a deduction never itself expires.
 	ct, err := tx.Exec(ctx, `
 		WITH due AS (
-		  SELECT pl.id, pl.user_id, pl.amount,
+		  SELECT pl.id, pl.user_id, pl.remaining,
 		         u.total_points,
-		         COALESCE(SUM(pl.amount) OVER (
+		         COALESCE(SUM(pl.remaining) OVER (
 		           PARTITION BY pl.user_id ORDER BY pl.expires_at, pl.id
 		           ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS taken_before
 		    FROM points_ledger pl
 		    JOIN users u ON u.id = pl.user_id
-		   WHERE pl.expires_at IS NOT NULL AND pl.expires_at <= now() AND pl.amount > 0
-		     AND NOT EXISTS (
-		       SELECT 1 FROM points_ledger e
-		        WHERE e.reference_id = pl.id AND e.reason = 'expiry'
-		     )
+		   WHERE pl.expires_at <= now() AND pl.remaining > 0
+		     AND NOT EXISTS (SELECT 1 FROM points_ledger e
+		                      WHERE e.reference_id = pl.id AND e.reason = 'expiry')
+		), closed AS (
+		  UPDATE points_ledger p SET remaining = 0
+		   WHERE p.expires_at <= now() AND p.remaining > 0
+		     AND EXISTS (SELECT 1 FROM points_ledger e
+		                  WHERE e.reference_id = p.id AND e.reason = 'expiry')
 		), calc AS (
-		  SELECT id, user_id, amount,
-		         LEAST(amount, GREATEST(0, total_points - taken_before)) AS deduction,
+		  SELECT id, user_id,
+		         LEAST(remaining, GREATEST(0, total_points - taken_before)) AS deduction,
 		         GREATEST(0, total_points - taken_before) AS balance_before
 		    FROM due
+		), spent AS (
+		  -- An expired lot is closed whatever was deducted for it.
+		  UPDATE points_ledger p SET remaining = 0 FROM calc c WHERE p.id = c.id
 		), bal AS (
 		  UPDATE users u
 		     SET total_points = GREATEST(0, u.total_points - t.total_deduction),
@@ -201,8 +206,8 @@ func (s *Scheduler) ExpirePoints(ctx context.Context) error {
 		   WHERE u.id = t.user_id
 		)
 		INSERT INTO points_ledger (user_id, amount, reason, reference_id, balance_after, expires_at)
-		SELECT user_id, -deduction, 'expiry', id, balance_before - deduction, $1
-		  FROM calc`, expiry)
+		SELECT user_id, -deduction, 'expiry', id, balance_before - deduction, NULL
+		  FROM calc WHERE deduction > 0`)
 	if err != nil {
 		return err
 	}
@@ -238,16 +243,17 @@ func (s *Scheduler) sendStreakRecoveryAlerts(ctx context.Context) {
 		`SELECT u.id, st.current_streak
 		   FROM streaks st
 		   JOIN users u ON u.id = st.user_id
+		   LEFT JOIN institutions i ON i.id = u.institution_id
 		   LEFT JOIN notification_preferences np ON np.user_id = u.id
 		  WHERE st.grace_window_active
-		    AND st.last_completed_date = (CURRENT_DATE - INTERVAL '2 days')::date
+		    AND st.last_completed_date = local_today(i.timezone) - 2
 		    AND st.current_streak > 0
 		    AND u.status='active' AND u.role IN ('student','teacher')
 		    AND COALESCE(np.push_streak_nudge, true)
 		    AND NOT EXISTS (
 		      SELECT 1 FROM user_notifications n
 		       WHERE n.user_id = u.id AND n.reference = 'streak_recovery'
-		         AND n.created_at >= CURRENT_DATE
+		         AND n.created_at >= now() - interval '20 hours'
 		    )`)
 	if err != nil {
 		log.Printf("[cron] streak-recovery query failed: %v", err)
@@ -355,11 +361,12 @@ func (s *Scheduler) SendStreakNudges(ctx context.Context) error {
 	rows, err := s.db.Query(ctx,
 		`SELECT u.id, u.current_streak
 		 FROM users u
+		 LEFT JOIN institutions i ON i.id = u.institution_id
 		 LEFT JOIN notification_preferences np ON np.user_id = u.id
 			   WHERE u.status='active' AND u.role IN ('student','teacher')
 			     AND (u.role='teacher' OR (SELECT COUNT(DISTINCT qa.quiz_id) FROM quiz_attempts qa WHERE qa.user_id=u.id AND qa.status='completed') >= 5)
 		   AND u.current_streak > 0
-		   AND u.last_completed_date >= CURRENT_DATE - 2 AND u.last_completed_date < CURRENT_DATE
+		   AND u.last_completed_date >= local_today(i.timezone) - 2 AND u.last_completed_date < local_today(i.timezone)
 		   AND COALESCE(np.push_streak_nudge, true)`)
 	if err != nil {
 		return err

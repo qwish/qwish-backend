@@ -56,6 +56,11 @@ func MergeStudents(ctx context.Context, db *pgxpool.Pool, keepID, mergeID, actor
 		`UPDATE quiz_attempts SET user_id=$1 WHERE user_id=$2`,
 		`UPDATE points_ledger SET user_id=$1 WHERE user_id=$2`,
 		`UPDATE user_profile_entries SET user_id=$1 WHERE user_id=$2`,
+		// Purchased borders follow the spend rows above; one both own stays once.
+		`INSERT INTO user_cosmetics (user_id, item_id, acquired_at)
+		 SELECT $1, item_id, acquired_at FROM user_cosmetics WHERE user_id=$2
+		 ON CONFLICT DO NOTHING`,
+		`DELETE FROM user_cosmetics WHERE user_id=$2 AND user_id <> $1`,
 	} {
 		if _, err := tx.Exec(ctx, q, keepID, mergeID); err != nil {
 			return err

@@ -22,6 +22,24 @@ func newClass(t *testing.T, pool *pgxpool.Pool, instID string, joining bool) (id
 	return id, code
 }
 
+func instCode(t *testing.T, pool *pgxpool.Pool, instID string) string {
+	t.Helper()
+	var code string
+	if err := pool.QueryRow(context.Background(), `SELECT student_referral_code FROM institutions WHERE id=$1`, instID).Scan(&code); err != nil {
+		t.Fatal(err)
+	}
+	return code
+}
+
+func joinInst(t *testing.T, ctx context.Context, svc *Service, pool *pgxpool.Pool, userID, instID string) JoinResult {
+	t.Helper()
+	r, err := svc.ConfirmJoinInstitute(ctx, userID, instCode(t, pool, instID), instID)
+	if err != nil {
+		t.Fatalf("ConfirmJoinInstitute(%s, %s): %v", userID, instID, err)
+	}
+	return r
+}
+
 func newInstitute(t *testing.T, pool *pgxpool.Pool) string {
 	t.Helper()
 	tag := fmt.Sprintf("%d", time.Now().UnixNano())
@@ -41,13 +59,38 @@ func newInstitute(t *testing.T, pool *pgxpool.Pool) string {
 	return id
 }
 
-func TestJoinOpenClassByCode(t *testing.T) {
+func TestClassJoinRequiresInstituteFirst(t *testing.T) {
 	pool := openTestDB(t)
 	f := seedFixture(t, pool)
 	svc := NewService(pool)
 	ctx := context.Background()
 	gid, code := newClass(t, pool, f.OtherInstitutionID, true)
 
+	if _, err := svc.PreviewJoin(ctx, f.SoloStudentID, code); !errors.Is(err, ErrInstituteMembershipRequired) {
+		t.Fatalf("PreviewJoin without institute: want ErrInstituteMembershipRequired, got %v", err)
+	}
+	if _, err := svc.ConfirmJoin(ctx, f.SoloStudentID, code, gid); !errors.Is(err, ErrInstituteMembershipRequired) {
+		t.Fatalf("ConfirmJoin without institute: want ErrInstituteMembershipRequired, got %v", err)
+	}
+}
+
+func TestJoinInstituteThenOpenClassByCode(t *testing.T) {
+	pool := openTestDB(t)
+	f := seedFixture(t, pool)
+	svc := NewService(pool)
+	ctx := context.Background()
+
+	ic := instCode(t, pool, f.OtherInstitutionID)
+	ip, err := svc.PreviewJoinInstitute(ctx, f.SoloStudentID, ic)
+	if err != nil || ip.Kind != "institute" || ip.Route != "code" || !ip.DomainVerified {
+		t.Fatalf("institute preview %+v %v", ip, err)
+	}
+	ir, err := svc.ConfirmJoinInstitute(ctx, f.SoloStudentID, ic, f.OtherInstitutionID)
+	if err != nil || ir.Enrollment == nil {
+		t.Fatalf("institute confirm %+v %v", ir, err)
+	}
+
+	gid, code := newClass(t, pool, f.OtherInstitutionID, true)
 	p, err := svc.PreviewJoin(ctx, f.SoloStudentID, code)
 	if err != nil || p.Route != "code" || p.TargetID != gid {
 		t.Fatalf("preview %+v %v", p, err)
@@ -63,11 +106,46 @@ func TestJoinOpenClassByCode(t *testing.T) {
 	}
 }
 
+func TestInstituteCodeRequiresVerifiedDomainWhenConfigured(t *testing.T) {
+	pool := openTestDB(t)
+	f := seedFixture(t, pool)
+	svc := NewService(pool)
+	ctx := context.Background()
+
+	d := fmt.Sprintf("college%d.edu", time.Now().UnixNano())
+	pool.Exec(ctx, `INSERT INTO institution_domains (institution_id, domain, verified_at) VALUES ($1,$2,now())`, f.OtherInstitutionID, d)
+	t.Cleanup(func() {
+		pool.Exec(ctx, `DELETE FROM institution_domains WHERE domain=$1`, d)
+		pool.Exec(ctx, `DELETE FROM user_emails WHERE user_id=$1`, f.SoloStudentID)
+	})
+
+	ic := instCode(t, pool, f.OtherInstitutionID)
+	p, err := svc.PreviewJoinInstitute(ctx, f.SoloStudentID, ic)
+	if err != nil || p.DomainVerified || len(p.AllowedDomains) != 1 || p.AllowedDomains[0] != d {
+		t.Fatalf("preview without verified domain email = %+v, err=%v", p, err)
+	}
+	if _, err := svc.ConfirmJoinInstitute(ctx, f.SoloStudentID, ic, f.OtherInstitutionID); !errors.Is(err, ErrDomainEmailRequired) {
+		t.Fatalf("want ErrDomainEmailRequired before verifying OTP email, got %v", err)
+	}
+
+	// Verify college email OTP (insert verified row into user_emails).
+	pool.Exec(ctx, `INSERT INTO user_emails (user_id, email, verified_at) VALUES ($1,$2,now())`, f.SoloStudentID, "solo@"+d)
+	p2, err := svc.PreviewJoinInstitute(ctx, f.SoloStudentID, ic)
+	if err != nil || !p2.DomainVerified || p2.Route != "domain" {
+		t.Fatalf("preview after verifying domain email = %+v, err=%v", p2, err)
+	}
+	r, err := svc.ConfirmJoinInstitute(ctx, f.SoloStudentID, ic, f.OtherInstitutionID)
+	if err != nil || r.Destination.Route != "domain" {
+		t.Fatalf("confirm after verifying domain email = %+v, err=%v", r, err)
+	}
+}
+
 func TestClosedClassNeedsDomainOrInvite(t *testing.T) {
 	pool := openTestDB(t)
 	f := seedFixture(t, pool)
 	svc := NewService(pool)
 	ctx := context.Background()
+	joinInst(t, ctx, svc, pool, f.SoloStudentID, f.OtherInstitutionID)
 	gid, code := newClass(t, pool, f.OtherInstitutionID, false)
 
 	if _, err := svc.PreviewJoin(ctx, f.SoloStudentID, code); !errors.Is(err, ErrJoinClosed) {
@@ -92,6 +170,7 @@ func TestInviteAdmitsAndIsConsumed(t *testing.T) {
 	f := seedFixture(t, pool)
 	svc := NewService(pool)
 	ctx := context.Background()
+	joinInst(t, ctx, svc, pool, f.SoloStudentID, f.OtherInstitutionID)
 	gid, code := newClass(t, pool, f.OtherInstitutionID, false)
 	addr := fmt.Sprintf("inv-%d@inv.edu", time.Now().UnixNano())
 	pool.Exec(ctx, `INSERT INTO user_emails (user_id, email, verified_at) VALUES ($1,$2,now())`, f.SoloStudentID, addr)
@@ -117,14 +196,14 @@ func TestJoinCapIsTwo(t *testing.T) {
 	f := seedFixture(t, pool) // StudentID is live at InstitutionID
 	svc := NewService(pool)
 	ctx := context.Background()
-	g2, c2 := newClass(t, pool, f.OtherInstitutionID, true)
-	if _, err := svc.ConfirmJoin(ctx, f.StudentID, c2, g2); err != nil {
-		t.Fatalf("second institute: %v", err)
-	}
+	joinInst(t, ctx, svc, pool, f.StudentID, f.OtherInstitutionID)
 	third := newInstitute(t, pool)
-	g3, c3 := newClass(t, pool, third, true)
-	if _, err := svc.ConfirmJoin(ctx, f.StudentID, c3, g3); !errors.Is(err, ErrInstituteCap) {
-		t.Fatalf("want ErrInstituteCap, got %v", err)
+	c3 := instCode(t, pool, third)
+	if _, err := svc.PreviewJoinInstitute(ctx, f.StudentID, c3); !errors.Is(err, ErrInstituteCap) {
+		t.Fatalf("PreviewJoinInstitute want ErrInstituteCap, got %v", err)
+	}
+	if _, err := svc.ConfirmJoinInstitute(ctx, f.StudentID, c3, third); !errors.Is(err, ErrInstituteCap) {
+		t.Fatalf("ConfirmJoinInstitute want ErrInstituteCap, got %v", err)
 	}
 	var n int
 	pool.QueryRow(ctx, `SELECT count(*) FROM enrollments WHERE user_id=$1 AND institution_id=$2`, f.StudentID, third).Scan(&n)
@@ -139,14 +218,13 @@ func TestConcurrentJoinsRespectCap(t *testing.T) {
 	svc := NewService(pool)
 	ctx := context.Background()
 	a, b := newInstitute(t, pool), newInstitute(t, pool)
-	ga, ca := newClass(t, pool, a, true)
-	gb, cb := newClass(t, pool, b, true)
+	ca, cb := instCode(t, pool, a), instCode(t, pool, b)
 
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
 	wg.Add(2)
-	go func() { defer wg.Done(); _, errs[0] = svc.ConfirmJoin(ctx, f.StudentID, ca, ga) }()
-	go func() { defer wg.Done(); _, errs[1] = svc.ConfirmJoin(ctx, f.StudentID, cb, gb) }()
+	go func() { defer wg.Done(); _, errs[0] = svc.ConfirmJoinInstitute(ctx, f.StudentID, ca, a) }()
+	go func() { defer wg.Done(); _, errs[1] = svc.ConfirmJoinInstitute(ctx, f.StudentID, cb, b) }()
 	wg.Wait()
 	ok := 0
 	for _, e := range errs {
@@ -157,7 +235,7 @@ func TestConcurrentJoinsRespectCap(t *testing.T) {
 		}
 	}
 	if ok != 1 {
-		t.Fatalf("exactly one concurrent join may succeed, got %d", ok)
+		t.Fatalf("exactly one concurrent institute join may succeed, got %d", ok)
 	}
 }
 

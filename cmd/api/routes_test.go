@@ -56,3 +56,55 @@ func TestTeacherToolRoutesLiveUnderTeacher(t *testing.T) {
 		t.Error("institution notices route missing")
 	}
 }
+
+func TestAgeGateRoutesRegistered(t *testing.T) {
+	b, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	if !strings.Contains(block(t, src, "/auth"), `Post("/age-gate", authH.VerifyAgeGate)`) {
+		t.Error("public /auth/age-gate route missing")
+	}
+	if !strings.Contains(block(t, src, "/admin"), `r.Get("/analytics/age-gate", analyticsH.AgeGate)`) {
+		t.Error("admin /analytics/age-gate route missing")
+	}
+}
+
+func TestClassOwnershipAndTwoStepJoinRoutesRegistered(t *testing.T) {
+	b, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	for _, route := range []string{
+		`Post("/students/join/institute/preview", enrollmentStudentH.PreviewJoinInstitute)`,
+		`Post("/students/join/institute/confirm", enrollmentStudentH.ConfirmJoinInstitute)`,
+	} {
+		if !strings.Contains(src, route) {
+			t.Errorf("student join route %s missing", route)
+		}
+	}
+	teacherBlock := block(t, src, "/teacher")
+	for _, route := range []string{
+		`r.Post("/classes", teacherH.CreateClass)`,
+		`r.Patch("/classes/{classId}", teacherH.UpdateClass)`,
+		`r.Delete("/classes/{classId}", teacherH.DeleteClass)`,
+		`r.Post("/classes/{classId}/teachers", teacherH.AddClassTeacher)`,
+		`r.Delete("/classes/{classId}/teachers/{userId}", teacherH.RemoveClassTeacher)`,
+		`r.Get("/teachers", teacherH.ListInstituteTeachers)`,
+	} {
+		if !strings.Contains(teacherBlock, route) {
+			t.Errorf("teacher route %s missing", route)
+		}
+	}
+	instBlock := block(t, src, "/institution")
+	for _, route := range []string{
+		`r.Get("/invites", enrollmentInstH.ListInstituteInvites)`,
+		`r.Post("/invites", enrollmentInstH.CreateInstituteInvites)`,
+	} {
+		if !strings.Contains(instBlock, route) {
+			t.Errorf("institution invite route %s missing", route)
+		}
+	}
+}

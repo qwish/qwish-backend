@@ -10,6 +10,7 @@ func TestListSwitchLeave(t *testing.T) {
 	f := seedFixture(t, pool)
 	svc := NewService(pool)
 	ctx := context.Background()
+	joinInst(t, ctx, svc, pool, f.StudentID, f.OtherInstitutionID)
 	g2, c2 := newClass(t, pool, f.OtherInstitutionID, true)
 	if _, err := svc.ConfirmJoin(ctx, f.StudentID, c2, g2); err != nil {
 		t.Fatal(err)
@@ -31,6 +32,7 @@ func TestLeaveActiveRepointsToOther(t *testing.T) {
 	f := seedFixture(t, pool)
 	svc := NewService(pool)
 	ctx := context.Background()
+	joinInst(t, ctx, svc, pool, f.StudentID, f.OtherInstitutionID)
 	g2, c2 := newClass(t, pool, f.OtherInstitutionID, true)
 	svc.ConfirmJoin(ctx, f.StudentID, c2, g2)
 	svc.SetActive(ctx, f.StudentID, f.InstitutionID)
@@ -67,6 +69,7 @@ func TestCannotSwitchToSuspendedInstitute(t *testing.T) {
 	f := seedFixture(t, pool)
 	svc := NewService(pool)
 	ctx := context.Background()
+	joinInst(t, ctx, svc, pool, f.StudentID, f.OtherInstitutionID)
 	g2, c2 := newClass(t, pool, f.OtherInstitutionID, true)
 	if _, err := svc.ConfirmJoin(ctx, f.StudentID, c2, g2); err != nil {
 		t.Fatal(err)

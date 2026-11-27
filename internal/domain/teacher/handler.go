@@ -487,6 +487,8 @@ func (h *Handler) ListClasses(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.db.Query(r.Context(), `
 		SELECT g.id, g.name, g.description, g.invite_code, g.archived_at, g.created_at,
 		       g.grade, g.section, g.kind, g.joining_enabled,
+		       d.name AS department_name,
+		       (SELECT COUNT(*) FROM group_teachers gt2 WHERE gt2.group_id=g.id) AS teacher_count,
 		       (SELECT COUNT(DISTINCT gs.user_id)
 		          FROM group_students gs
 		          JOIN users u ON u.id=gs.user_id
@@ -497,6 +499,7 @@ func (h *Handler) ListClasses(w http.ResponseWriter, r *http.Request) {
 		         WHERE gs.group_id=g.id) AS student_count
 		FROM groups g
 		JOIN group_teachers gt ON gt.group_id=g.id
+		LEFT JOIN departments d ON d.id=g.department_id
 		WHERE gt.user_id=$1 AND ($2 OR g.archived_at IS NULL)
 		ORDER BY g.archived_at IS NOT NULL, g.name`, teacherID, includeEnded)
 	if err != nil {
@@ -505,23 +508,25 @@ func (h *Handler) ListClasses(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 	type classRow struct {
-		ID           string     `json:"id"`
-		Name         string     `json:"name"`
-		Description  *string    `json:"description,omitempty"`
-		InviteCode   string     `json:"invite_code"`
-		ArchivedAt   *time.Time `json:"archived_at,omitempty"`
-		CreatedAt    time.Time  `json:"created_at"`
-		Grade        *string    `json:"grade"`
-		Section      *string    `json:"section"`
-		Kind         string     `json:"kind"`
-		Joining      bool       `json:"joining_enabled"`
-		StudentCount int        `json:"student_count"`
+		ID             string     `json:"id"`
+		Name           string     `json:"name"`
+		Description    *string    `json:"description,omitempty"`
+		InviteCode     string     `json:"invite_code"`
+		ArchivedAt     *time.Time `json:"archived_at,omitempty"`
+		CreatedAt      time.Time  `json:"created_at"`
+		Grade          *string    `json:"grade"`
+		Section        *string    `json:"section"`
+		Kind           string     `json:"kind"`
+		Joining        bool       `json:"joining_enabled"`
+		DepartmentName *string    `json:"department_name,omitempty"`
+		TeacherCount   int        `json:"teacher_count"`
+		StudentCount   int        `json:"student_count"`
 	}
 	classes := []classRow{}
 	for rows.Next() {
 		var c classRow
 		rows.Scan(&c.ID, &c.Name, &c.Description, &c.InviteCode, &c.ArchivedAt, &c.CreatedAt,
-			&c.Grade, &c.Section, &c.Kind, &c.Joining, &c.StudentCount)
+			&c.Grade, &c.Section, &c.Kind, &c.Joining, &c.DepartmentName, &c.TeacherCount, &c.StudentCount)
 		classes = append(classes, c)
 	}
 	middleware.JSON(w, http.StatusOK, classes)
@@ -551,10 +556,12 @@ func (h *Handler) GetClass(w http.ResponseWriter, r *http.Request) {
 	var classGrade, classSection *string
 	var classKind string
 	var archivedAt *time.Time
+	var departmentID, departmentName, cohortID, termID, createdBy *string
 	// Class details + roster size + average, in one round-trip.
 	h.db.QueryRow(r.Context(), `SELECT
 		g.name, g.description, g.invite_code, g.created_at, g.joining_enabled,
 		g.grade, g.section, g.kind, g.archived_at,
+		g.department_id::text, d.name, g.cohort_id::text, g.term_id::text, g.created_by::text,
 		(SELECT COUNT(DISTINCT gs.user_id)
 		   FROM group_students gs
 		   JOIN users u ON u.id=gs.user_id
@@ -567,9 +574,33 @@ func (h *Handler) GetClass(w http.ResponseWriter, r *http.Request) {
 		 JOIN group_students gs ON gs.user_id=qa.user_id
 		 JOIN quizzes q ON q.id=qa.quiz_id AND (q.institution_id=g.institution_id OR q.visibility='public')
 		 WHERE gs.group_id=$1 AND qa.status='completed')
-		FROM groups g WHERE g.id=$1`, classID,
+		FROM groups g
+		LEFT JOIN departments d ON d.id=g.department_id
+		WHERE g.id=$1`, classID,
 	).Scan(&name, &description, &inviteCode, &createdAt, &joiningEnabled,
-		&classGrade, &classSection, &classKind, &archivedAt, &studentCount, &avgScore)
+		&classGrade, &classSection, &classKind, &archivedAt,
+		&departmentID, &departmentName, &cohortID, &termID, &createdBy,
+		&studentCount, &avgScore)
+
+	type teacherRow struct {
+		ID          string `json:"id"`
+		DisplayName string `json:"display_name"`
+		Email       string `json:"email"`
+	}
+	teachers := []teacherRow{}
+	if tRows, err := h.db.Query(r.Context(), `
+		SELECT u.id::text, COALESCE(NULLIF(u.display_name,''), u.full_name, ''), u.email
+		FROM group_teachers gt JOIN users u ON u.id=gt.user_id
+		WHERE gt.group_id=$1 AND u.deleted_at IS NULL
+		ORDER BY 2, 1`, classID); err == nil {
+		for tRows.Next() {
+			var t teacherRow
+			if tRows.Scan(&t.ID, &t.DisplayName, &t.Email) == nil {
+				teachers = append(teachers, t)
+			}
+		}
+		tRows.Close()
+	}
 
 	sRows, _ := h.db.Query(r.Context(), `
 		SELECT u.id, e.id, u.display_name, u.email, e.grade, e.section,
@@ -620,9 +651,15 @@ func (h *Handler) GetClass(w http.ResponseWriter, r *http.Request) {
 		"section":         classSection,
 		"kind":            classKind,
 		"archived_at":     archivedAt,
+		"department_id":   departmentID,
+		"department_name": departmentName,
+		"cohort_id":       cohortID,
+		"term_id":         termID,
+		"created_by":      createdBy,
 		"created_at":      createdAt,
 		"student_count":   studentCount,
 		"average_score":   avgScore,
+		"teachers":        teachers,
 		"students":        students,
 	})
 }

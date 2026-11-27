@@ -33,9 +33,13 @@ func readJoinRequest(w http.ResponseWriter, r *http.Request) (joinRequest, bool)
 func joinError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrJoinCodeInvalid):
-		middleware.Error(w, 400, "JOIN_CODE_INVALID", "We couldn't find a class with that code. Check it with your teacher.")
+		middleware.Error(w, 400, "JOIN_CODE_INVALID", "We couldn't find an institute or class with that code. Double check it and try again.")
 	case errors.Is(err, ErrJoinClosed):
 		middleware.Error(w, 403, "JOIN_CLOSED", "This class is invite-only. Ask your teacher for an invite, or add your school or college email in Profile → Emails.")
+	case errors.Is(err, ErrInstituteMembershipRequired):
+		middleware.Error(w, 403, "INSTITUTE_MEMBERSHIP_REQUIRED", "Join the institute first using your institute code or invite before joining this class.")
+	case errors.Is(err, ErrDomainEmailRequired):
+		middleware.Error(w, 403, "INSTITUTE_DOMAIN_REQUIRED", "This institute requires a verified college email on its domain before joining.")
 	case errors.Is(err, ErrInstituteCap):
 		middleware.Error(w, 409, "INSTITUTE_LIMIT", "You already belong to 2 institutes. Leave one in Profile before joining another.")
 	case errors.Is(err, ErrJoinSuspended):
@@ -43,11 +47,37 @@ func joinError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrJoinChanged):
 		middleware.Error(w, 409, "JOIN_CHANGED", "This class has changed. Enter the code again.")
 	case errors.Is(err, ErrJoinRole):
-		middleware.Error(w, 403, "JOIN_ROLE", "Only student accounts can join classes.")
+		middleware.Error(w, 403, "JOIN_ROLE", "Only student accounts can join.")
 	default:
 		log.Printf("student join: %v", err)
 		middleware.InternalError(w)
 	}
+}
+
+func (h *StudentHandler) PreviewJoinInstitute(w http.ResponseWriter, r *http.Request) {
+	req, ok := readJoinRequest(w, r)
+	if !ok {
+		return
+	}
+	p, err := h.svc.PreviewJoinInstitute(r.Context(), middleware.GetUserID(r), req.Code)
+	if err != nil {
+		joinError(w, err)
+		return
+	}
+	middleware.JSON(w, http.StatusOK, p)
+}
+
+func (h *StudentHandler) ConfirmJoinInstitute(w http.ResponseWriter, r *http.Request) {
+	req, ok := readJoinRequest(w, r)
+	if !ok {
+		return
+	}
+	result, err := h.svc.ConfirmJoinInstitute(r.Context(), middleware.GetUserID(r), req.Code, req.TargetID)
+	if err != nil {
+		joinError(w, err)
+		return
+	}
+	middleware.JSON(w, http.StatusOK, result)
 }
 
 func (h *StudentHandler) PreviewJoin(w http.ResponseWriter, r *http.Request) {

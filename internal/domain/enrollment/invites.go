@@ -41,16 +41,23 @@ type MyInvite struct {
 	ClassName       *string `json:"class_name,omitempty"`
 }
 
-// CreateInvites invites institute-domain addresses to a class. Each address is
-// judged on its own; one bad line never blocks the rest.
+// CreateInvites invites student addresses to either a specific class (groupID != "")
+// or the institution directly (groupID == ""). When the institution has verified
+// domains configured, only addresses on those domains are accepted.
 func (s *Service) CreateInvites(ctx context.Context, instID, groupID, invitedBy string, raw []string) (InviteBatch, error) {
 	out := InviteBatch{Created: []Invite{}, Rejected: []RejectedEmail{}}
-	var ok bool
-	if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM groups WHERE id=$1 AND institution_id=$2 AND archived_at IS NULL)`, groupID, instID).Scan(&ok); err != nil {
-		return out, err
+	if groupID != "" {
+		var ok bool
+		if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM groups WHERE id=$1 AND institution_id=$2 AND archived_at IS NULL)`, groupID, instID).Scan(&ok); err != nil {
+			return out, err
+		}
+		if !ok {
+			return out, ErrNotFound
+		}
 	}
-	if !ok {
-		return out, ErrNotFound
+	var hasDomains bool
+	if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM institution_domains WHERE institution_id=$1 AND verified_at IS NOT NULL)`, instID).Scan(&hasDomains); err != nil {
+		return out, err
 	}
 	seen := map[string]bool{}
 	for _, r := range raw {
@@ -64,15 +71,25 @@ func (s *Service) CreateInvites(ctx context.Context, instID, groupID, invitedBy 
 			continue
 		}
 		var onDomain, member bool
+		var memberSQL string
+		var args []any
+		if groupID != "" {
+			memberSQL = `EXISTS(SELECT 1 FROM group_students gs JOIN users u ON u.id=gs.user_id
+				LEFT JOIN user_emails ue ON ue.user_id=u.id AND ue.verified_at IS NOT NULL
+				WHERE gs.group_id=$3 AND (lower(u.email)=$2 OR ue.email=$2))`
+			args = []any{instID, addr, groupID}
+		} else {
+			memberSQL = `EXISTS(SELECT 1 FROM enrollments e JOIN users u ON u.id=e.user_id
+				LEFT JOIN user_emails ue ON ue.user_id=u.id AND ue.verified_at IS NOT NULL
+				WHERE e.institution_id=$1 AND e.status IN ('active','suspended') AND (lower(u.email)=$2 OR ue.email=$2))`
+			args = []any{instID, addr}
+		}
 		if err := s.db.QueryRow(ctx, `SELECT
 			EXISTS(SELECT 1 FROM institution_domains WHERE institution_id=$1 AND domain=split_part($2,'@',2) AND verified_at IS NOT NULL),
-			EXISTS(SELECT 1 FROM group_students gs JOIN users u ON u.id=gs.user_id
-			        LEFT JOIN user_emails ue ON ue.user_id=u.id AND ue.verified_at IS NOT NULL
-			        WHERE gs.group_id=$3 AND (lower(u.email)=$2 OR ue.email=$2))`,
-			instID, addr, groupID).Scan(&onDomain, &member); err != nil {
+			`+memberSQL, args...).Scan(&onDomain, &member); err != nil {
 			return out, err
 		}
-		if !onDomain {
+		if hasDomains && !onDomain {
 			out.Rejected = append(out.Rejected, RejectedEmail{addr, "not_institute_domain"})
 			continue
 		}
@@ -82,7 +99,7 @@ func (s *Service) CreateInvites(ctx context.Context, instID, groupID, invitedBy 
 		}
 		var inv Invite
 		err := s.db.QueryRow(ctx, `INSERT INTO student_invites (institution_id, group_id, email, invited_by)
-			VALUES ($1,$2,$3,NULLIF($4,'')::uuid)
+			VALUES ($1,NULLIF($2,'')::uuid,$3,NULLIF($4,'')::uuid)
 			ON CONFLICT (institution_id, COALESCE(group_id,'00000000-0000-0000-0000-000000000000'::uuid), email) WHERE status='pending'
 			DO UPDATE SET created_at=student_invites.created_at
 			RETURNING id, email, status, group_id::text, created_at, xmax = 0`, instID, groupID, addr, invitedBy).
@@ -98,6 +115,24 @@ func (s *Service) CreateInvites(ctx context.Context, instID, groupID, invitedBy 
 func (s *Service) ListClassInvites(ctx context.Context, instID, groupID string) ([]Invite, error) {
 	rows, err := s.db.Query(ctx, `SELECT id, email, status, group_id::text, created_at FROM student_invites
 		WHERE institution_id=$1 AND group_id=$2 AND status='pending' ORDER BY created_at DESC`, instID, groupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Invite{}
+	for rows.Next() {
+		var i Invite
+		if err := rows.Scan(&i.ID, &i.Email, &i.Status, &i.GroupID, &i.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, i)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) ListInstituteInvites(ctx context.Context, instID string) ([]Invite, error) {
+	rows, err := s.db.Query(ctx, `SELECT id, email, status, group_id::text, created_at FROM student_invites
+		WHERE institution_id=$1 AND group_id IS NULL AND status='pending' ORDER BY created_at DESC`, instID)
 	if err != nil {
 		return nil, err
 	}
@@ -174,23 +209,38 @@ func (s *Service) AcceptInvite(ctx context.Context, userID, inviteID string) (Jo
 	return s.acceptInstituteInvite(ctx, userID, inviteID, instID)
 }
 
-// acceptInstituteInvite handles migration-made invites with no class: it
-// creates the enrollment; the app then prompts for a class code.
+// acceptInstituteInvite creates or activates the student's institute enrollment
+// from an institute-level invite.
 func (s *Service) acceptInstituteInvite(ctx context.Context, userID, inviteID, instID string) (JoinResult, error) {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return JoinResult{}, err
 	}
 	defer tx.Rollback(ctx)
-	var role, name string
-	if err = tx.QueryRow(ctx, `SELECT u.role, i.name FROM users u, institutions i WHERE u.id=$1 AND i.id=$2 FOR UPDATE OF u`, userID, instID).Scan(&role, &name); err != nil {
+	var role, name, status, invEmail string
+	if err = tx.QueryRow(ctx, `SELECT u.role, i.name, i.status, si.email
+		FROM users u, institutions i, student_invites si
+		WHERE u.id=$1 AND i.id=$2 AND si.id=$3 FOR UPDATE OF u`, userID, instID, inviteID).Scan(&role, &name, &status, &invEmail); err != nil {
 		return JoinResult{}, err
 	}
 	if role != "student" {
 		return JoinResult{}, ErrJoinRole
 	}
-	p := JoinPreview{Kind: "class", InstitutionID: instID, InstitutionName: name, Route: "invite"}
-	e, err := ensureEnrollment(ctx, tx, userID, p)
+	if status != "verified" {
+		return JoinResult{}, ErrJoinSuspended
+	}
+	var hasDomains, onDomain bool
+	if err = tx.QueryRow(ctx, `SELECT
+		EXISTS(SELECT 1 FROM institution_domains WHERE institution_id=$1 AND verified_at IS NOT NULL),
+		EXISTS(SELECT 1 FROM institution_domains WHERE institution_id=$1 AND domain=split_part($2,'@',2) AND verified_at IS NOT NULL)`,
+		instID, invEmail).Scan(&hasDomains, &onDomain); err != nil {
+		return JoinResult{}, err
+	}
+	if hasDomains && !onDomain {
+		return JoinResult{}, ErrDomainEmailRequired
+	}
+	p := JoinPreview{Kind: "institute", TargetID: instID, InstitutionID: instID, InstitutionName: name, Route: "invite", DomainVerified: true, MatchedEmail: invEmail}
+	e, err := ensureInstituteEnrollment(ctx, tx, userID, p)
 	if err != nil {
 		return JoinResult{}, err
 	}
@@ -203,6 +253,7 @@ func (s *Service) acceptInstituteInvite(ctx context.Context, userID, inviteID, i
 	if err = tx.Commit(ctx); err != nil {
 		return JoinResult{}, err
 	}
+	p.AlreadyJoined = true
 	return JoinResult{Destination: p, Enrollment: &e, Status: "joined"}, nil
 }
 
@@ -219,9 +270,13 @@ func (s *Service) notifyInvites(ctx context.Context, invites []Invite) {
 			LEFT JOIN groups g ON g.id=si.group_id WHERE si.id=$1`, inv.ID).Scan(&inst, &class) != nil {
 			continue
 		}
-		body := "<p>" + html.EscapeString(inst) + " invited you to join " + html.EscapeString(class) +
-			" on Qwish.</p><p>Open the Qwish app, add this email under Profile → Emails, and accept the invite.</p>"
-		if err := s.sendMail(ctx, inv.Email, "You're invited to "+inst+" on Qwish", body); err != nil {
+		target := html.EscapeString(inst)
+		if class != "" {
+			target = html.EscapeString(class) + " at " + html.EscapeString(inst)
+		}
+		body := "<p>" + html.EscapeString(inst) + " invited you to join " + target +
+			" on NumPie.</p><p>Open the NumPie app, add and verify this email under Profile → Emails, and accept the invite.</p>"
+		if err := s.sendMail(ctx, inv.Email, "You're invited to "+inst+" on NumPie", body); err != nil {
 			log.Printf("invite mail %s: %v", inv.ID, err)
 		}
 	}

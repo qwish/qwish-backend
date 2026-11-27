@@ -271,9 +271,18 @@ func (h *Handler) CreateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	var dob *time.Time
 	if req.DateOfBirth != "" {
-		d, err := time.Parse(time.DateOnly, req.DateOfBirth)
-		if err != nil || d.After(time.Now()) || d.Before(time.Now().AddDate(-120, 0, 0)) {
-			middleware.BadRequest(w, "date_of_birth must be a real date (YYYY-MM-DD)")
+		d, err := ParseDateOfBirth(req.DateOfBirth, time.Now().UTC())
+		if err != nil {
+			middleware.BadRequest(w, ErrInvalidDateOfBirth.Error())
+			return
+		}
+		eval := EvaluateAgeGate(d, time.Now().UTC())
+		if recErr := h.svc.RecordAgeGateEvent(r.Context(), r.Header.Get("X-Qwish-Client"), "create_profile", eval); recErr != nil {
+			log.Printf("CreateProfile: record age_gate_event failed: %v", recErr)
+		}
+		if !eval.Allowed {
+			middleware.Error(w, http.StatusForbidden, "AGE_RESTRICTED",
+				"Qwish is only available to users aged 18 or older.")
 			return
 		}
 		dob = &d
@@ -462,7 +471,12 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 
 	authResp, err := h.svc.SupabaseRefresh(r.Context(), req.RefreshToken)
 	if err != nil {
-		middleware.Error(w, http.StatusUnauthorized, "INVALID_TOKEN", "invalid or expired refresh token")
+		if refreshTokenRejected(err) {
+			middleware.Error(w, http.StatusUnauthorized, "INVALID_TOKEN", "invalid or expired refresh token")
+			return
+		}
+		log.Printf("auth: refresh: supabase unavailable: %v", err)
+		middleware.Error(w, http.StatusServiceUnavailable, "AUTH_UNAVAILABLE", "authentication is temporarily unavailable")
 		return
 	}
 

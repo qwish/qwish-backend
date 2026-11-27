@@ -24,8 +24,8 @@ func TestAddAndRemoveStudentInOwnClass(t *testing.T) {
 	svc := NewService(pool)
 	ctx := context.Background()
 
-	// Give the solo student an enrollment at this institution first, via a
-	// second open class (joining the fixture class itself would add them).
+	// Give the solo student an enrollment at this institution first.
+	joinInst(t, ctx, svc, pool, f.SoloStudentID, f.InstitutionID)
 	_, code := newClass(t, pool, f.InstitutionID, true)
 	if _, err := svc.JoinByClassCode(ctx, f.SoloStudentID, code); err != nil {
 		t.Fatalf("JoinByClassCode: %v", err)

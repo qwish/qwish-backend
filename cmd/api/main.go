@@ -520,6 +520,7 @@ func main() {
 
 			// ------ AUTH (public) ------
 			r.Route("/auth", func(r chi.Router) {
+				r.With(mw.RateLimit(30, 10*time.Minute)).Post("/age-gate", authH.VerifyAgeGate)
 				// Sends an email per call — limit per-IP (burst/abuse) and per-email
 				// (targeted spam to one inbox) to curb OTP spam.
 				r.With(
@@ -689,8 +690,10 @@ func main() {
 				r.Get("/offline/pack", offlineH.GetPack)
 				r.Post("/offline/sync", offlineH.Sync)
 
-				// Enrollment: claim a roster row, or join a class directly.
-				// A student with neither is institution-less and stays valid.
+				// Enrollment: join institute first (code or invite + domain OTP when configured),
+				// then join classes inside that institute.
+				r.With(mw.RequireRole("student")).Post("/students/join/institute/preview", enrollmentStudentH.PreviewJoinInstitute)
+				r.With(mw.RequireRole("student")).Post("/students/join/institute/confirm", enrollmentStudentH.ConfirmJoinInstitute)
 				r.With(mw.RequireRole("student")).Post("/students/join/preview", enrollmentStudentH.PreviewJoin)
 				r.With(mw.RequireRole("student")).Post("/students/join/confirm", enrollmentStudentH.ConfirmJoin)
 				r.With(mw.RequireRole("student")).Post("/students/join-class", enrollmentStudentH.JoinClass)
@@ -830,17 +833,22 @@ func main() {
 					r.Get("/students/{userId}/support", teacherH.GetStudentSupport)
 					r.Put("/students/{userId}/support", teacherH.UpdateStudentSupport)
 					r.Get("/classes", teacherH.ListClasses)
-					// Roster writes, bounded to classes the teacher is assigned
-					// to. Identity fields stay institution-owned.
+					r.Post("/classes", teacherH.CreateClass)
+					r.Get("/teachers", teacherH.ListInstituteTeachers)
+					r.Get("/academic-options", teacherH.AcademicOptions)
+					// Roster and co-teacher writes, bounded to classes the teacher is assigned to.
 					r.Post("/classes/{classId}/students", enrollmentTeacherH.AddStudent)
 					r.Post("/classes/{classId}/invites", enrollmentTeacherH.CreateInvites)
 					r.Patch("/classes/{classId}/joining", enrollmentTeacherH.SetJoining)
 					r.Get("/classes/{classId}/invites", enrollmentTeacherH.ListInvites)
 					r.Delete("/invites/{inviteId}", enrollmentTeacherH.RevokeInvite)
 					r.Delete("/classes/{classId}/students/{userId}", enrollmentTeacherH.RemoveStudent)
-					// Corrections to institution-owned fields are proposals,
-					// not writes; an admin decides them.
+					r.Post("/classes/{classId}/teachers", teacherH.AddClassTeacher)
+					r.Delete("/classes/{classId}/teachers/{userId}", teacherH.RemoveClassTeacher)
+					// Class details, edit, archive/reopen, and delete.
 					r.Get("/classes/{classId}", teacherH.GetClass)
+					r.Patch("/classes/{classId}", teacherH.UpdateClass)
+					r.Delete("/classes/{classId}", teacherH.DeleteClass)
 					r.Post("/classes/{classId}/end", teacherH.EndClass)
 					r.Post("/classes/{classId}/reopen", teacherH.ReopenClass)
 					r.Get("/reports/quiz-analytics", responseCache.Wrap(30*time.Second, teacherH.QuizAnalyticsReport))
@@ -926,6 +934,8 @@ func main() {
 					r.Get("/groups", institutionH.ListGroups)
 					r.Post("/groups", institutionH.CreateGroup)
 					r.Get("/groups/{groupId}", institutionH.GetGroup)
+					r.Get("/invites", enrollmentInstH.ListInstituteInvites)
+					r.Post("/invites", enrollmentInstH.CreateInstituteInvites)
 					r.Post("/groups/{groupId}/invites", enrollmentInstH.CreateInvites)
 					r.Patch("/groups/{groupId}/joining", enrollmentInstH.SetJoining)
 					r.Get("/groups/{groupId}/invites", enrollmentInstH.ListInvites)
@@ -989,6 +999,7 @@ func main() {
 					r.Get("/metrics", responseCache.Wrap(30*time.Second, metricsH.Metrics))
 					r.Get("/distributions", responseCache.Wrap(30*time.Second, metricsH.Distributions))
 					r.Get("/analytics/trends", analyticsH.Trends)
+					r.Get("/analytics/age-gate", analyticsH.AgeGate)
 					r.Get("/points-liability", responseCache.Wrap(30*time.Second, metricsH.PointsLiability))
 
 					// Dashboard layouts — private to the calling admin, so no

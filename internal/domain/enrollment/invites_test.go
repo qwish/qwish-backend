@@ -50,15 +50,45 @@ func TestAcceptInviteJoinsClass(t *testing.T) {
 		pool.Exec(ctx, `DELETE FROM user_emails WHERE user_id=$1`, f.SoloStudentID)
 		pool.Exec(ctx, `DELETE FROM institution_domains WHERE domain=$1`, d)
 	})
-	b, _ := svc.CreateInvites(ctx, f.InstitutionID, f.GroupID, f.TeacherID, []string{"solo@" + d})
+	instB, _ := svc.CreateInvites(ctx, f.InstitutionID, "", f.TeacherID, []string{"solo@" + d})
+	if len(instB.Created) != 1 {
+		t.Fatalf("institute invite created = %+v", instB)
+	}
+	ir, err := svc.AcceptInvite(ctx, f.SoloStudentID, instB.Created[0].ID)
+	if err != nil || ir.Destination.Kind != "institute" || ir.Destination.Route != "invite" {
+		t.Fatalf("accept institute invite %+v %v", ir, err)
+	}
 
+	b, _ := svc.CreateInvites(ctx, f.InstitutionID, f.GroupID, f.TeacherID, []string{"solo@" + d})
 	mine, err := svc.MyInvites(ctx, f.SoloStudentID)
 	if err != nil || len(mine) != 1 {
 		t.Fatalf("my invites %+v %v", mine, err)
 	}
 	r, err := svc.AcceptInvite(ctx, f.SoloStudentID, b.Created[0].ID)
 	if err != nil || r.Destination.Route != "invite" {
-		t.Fatalf("accept %+v %v", r, err)
+		t.Fatalf("accept class invite %+v %v", r, err)
+	}
+}
+
+func TestInstituteInvitesWorkWithoutVerifiedDomain(t *testing.T) {
+	pool := openTestDB(t)
+	f := seedFixture(t, pool)
+	svc := NewService(pool)
+	ctx := context.Background()
+	addr := fmt.Sprintf("open-%d@gmail.com", time.Now().UnixNano())
+	t.Cleanup(func() {
+		pool.Exec(ctx, `DELETE FROM student_invites WHERE institution_id=$1`, f.InstitutionID)
+	})
+	b, err := svc.CreateInvites(ctx, f.InstitutionID, "", f.TeacherID, []string{addr, "bad-email"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Created) != 1 || b.Created[0].Email != addr || len(b.Rejected) != 1 {
+		t.Fatalf("batch = %+v", b)
+	}
+	list, err := svc.ListInstituteInvites(ctx, f.InstitutionID)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list = %+v err=%v", list, err)
 	}
 }
 

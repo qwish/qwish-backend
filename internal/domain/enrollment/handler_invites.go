@@ -119,6 +119,30 @@ func (h *InstitutionHandler) ListInvites(w http.ResponseWriter, r *http.Request)
 	middleware.JSON(w, http.StatusOK, out)
 }
 
+func (h *InstitutionHandler) CreateInstituteInvites(w http.ResponseWriter, r *http.Request) {
+	emails, ok := decodeInvites(w, r)
+	if !ok {
+		return
+	}
+	b, err := h.svc.CreateInvites(r.Context(), middleware.GetInstitutionID(r), "", middleware.GetUserID(r), emails)
+	if err != nil {
+		log.Printf("create institute invites: %v", err)
+		middleware.InternalError(w)
+		return
+	}
+	go h.svc.notifyInvites(context.WithoutCancel(r.Context()), b.Created)
+	middleware.JSON(w, http.StatusCreated, b)
+}
+
+func (h *InstitutionHandler) ListInstituteInvites(w http.ResponseWriter, r *http.Request) {
+	out, err := h.svc.ListInstituteInvites(r.Context(), middleware.GetInstitutionID(r))
+	if err != nil {
+		middleware.InternalError(w)
+		return
+	}
+	middleware.JSON(w, http.StatusOK, out)
+}
+
 func (h *InstitutionHandler) RevokeInvite(w http.ResponseWriter, r *http.Request) {
 	if err := h.svc.RevokeInvite(r.Context(), middleware.GetInstitutionID(r), chi.URLParam(r, "inviteId")); err != nil {
 		inviteFail(w, err)

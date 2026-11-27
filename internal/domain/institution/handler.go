@@ -1089,16 +1089,17 @@ func (h *Handler) CreateGroup(w http.ResponseWriter, r *http.Request) {
 	var id, name, code, kind string
 	var grade, section *string
 	var createdAt time.Time
+	adminID := middleware.GetUserID(r)
 	if err := h.db.QueryRow(r.Context(),
-		`INSERT INTO groups (institution_id, name, description, invite_code, grade, section)
-		 VALUES ($1,$2,$3,$4,NULLIF(btrim($5),''),NULLIF(btrim($6),''))
+		`INSERT INTO groups (institution_id, name, description, invite_code, grade, section, created_by)
+		 VALUES ($1,$2,$3,$4,NULLIF(btrim($5),''),NULLIF(btrim($6),''),NULLIF($7,'')::uuid)
 		 RETURNING id, name, invite_code, created_at, grade, section, kind`,
-		instID, req.Name, req.Description, inviteCode, req.Grade, req.Section,
+		instID, req.Name, req.Description, inviteCode, req.Grade, req.Section, adminID,
 	).Scan(&id, &name, &code, &createdAt, &grade, &section, &kind); err != nil {
 		middleware.InternalError(w)
 		return
 	}
-	logAuditInst(r.Context(), h.db, middleware.GetUserID(r), instID, "create_group", "group", id, req.Name)
+	logAuditInst(r.Context(), h.db, adminID, instID, "create_group", "group", id, req.Name)
 	middleware.JSON(w, http.StatusCreated, map[string]interface{}{
 		"id": id, "name": name, "invite_code": code, "created_at": createdAt,
 		"grade": grade, "section": section, "kind": kind,

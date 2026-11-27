@@ -44,6 +44,7 @@ func TestGraduatedStudentCanEnrollElsewhere(t *testing.T) {
 		t.Fatalf("SetStatus: %v", err)
 	}
 
+	joinInst(t, ctx, svc, pool, f.StudentID, f.OtherInstitutionID)
 	_, code := newClass(t, pool, f.OtherInstitutionID, true)
 	if _, err := svc.JoinByClassCode(ctx, f.StudentID, code); err != nil {
 		t.Fatalf("join after transfer out: %v", err)
@@ -66,6 +67,7 @@ func TestSuspensionIsPerInstitute(t *testing.T) {
 	f := seedFixture(t, pool)
 	svc := NewService(pool)
 	ctx := context.Background()
+	joinInst(t, ctx, svc, pool, f.StudentID, f.OtherInstitutionID)
 	g2, c2 := newClass(t, pool, f.OtherInstitutionID, true)
 	if _, err := svc.ConfirmJoin(ctx, f.StudentID, c2, g2); err != nil {
 		t.Fatal(err)

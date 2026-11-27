@@ -443,7 +443,7 @@ func (s *Service) supabasePost(ctx context.Context, path string, body map[string
 	raw, _ := io.ReadAll(resp.Body)
 
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("supabase error %d: %s", resp.StatusCode, string(raw))
+		return nil, &supabaseStatusError{Status: resp.StatusCode, Body: string(raw)}
 	}
 
 	var result SupabaseAuthResponse
@@ -451,6 +451,26 @@ func (s *Service) supabasePost(ctx context.Context, path string, body map[string
 		return nil, err
 	}
 	return &result, nil
+}
+
+// supabaseStatusError is a reply Supabase actually sent, as opposed to a
+// transport failure that never reached it.
+type supabaseStatusError struct {
+	Status int
+	Body   string
+}
+
+func (e *supabaseStatusError) Error() string {
+	return fmt.Sprintf("supabase error %d: %s", e.Status, e.Body)
+}
+
+// refreshTokenRejected reports whether a SupabaseRefresh error means the
+// refresh token itself is dead. Only a 4xx other than 429 says so. A timeout,
+// a 5xx, or rate limiting says nothing about the token, and the app signs the
+// learner out on 401 — so those must not be reported as 401.
+func refreshTokenRejected(err error) bool {
+	var se *supabaseStatusError
+	return errors.As(err, &se) && se.Status >= 400 && se.Status < 500 && se.Status != http.StatusTooManyRequests
 }
 
 // SupabaseAuthResponse represents Supabase's auth response.
